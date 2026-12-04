@@ -204,7 +204,7 @@ dependencies = [
 
 [[package]]
 name = "kat-mobile-rx-core"
-version = "1.38.1"
+version = "1.38.2"
 dependencies = [
  "anyhow",
  "chrono",

@@ -581,6 +581,8 @@ internal fun captureChannel(c:Capture):String{
 
 @Composable private fun WhatsNew(close:()->Unit){
     AlertDialog(onDismissRequest=close,title={Text("What's new · ${BuildConfig.VERSION_NAME}")},text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)){
+        Text("Next codes shaped like the remotes'",color=Green,fontWeight=FontWeight.Bold)
+        Text("\"Send next code\" now sends what the remotes send, checked against every remote in KAT's recording library: a Fiat V2 press (Alfa Romeo, Maserati, Jeep, Chrysler) is a wake-up burst and five frames 125 ms apart, VAG Golf 4-era fobs get their own shorter preamble, a Kia V3/V4 press opens with the remote's 60 ms carrier, and PSA 2-Button repeats every 240 ms. Kia V5 copies no longer run into each other, and Ford V0 frames stay 100 ms apart.")
         Text("VAG: the next code as the remote counts",color=Green,fontWeight=FontWeight.Bold)
         Text("\"Send next code\" moved a VAG remote's counter 3 a press, as only the Audi A3's remotes do. A 2018 Audi Q3, Passats, the Golf 4 and Skoda and Seat remotes move it 1 and now get the code they send next. And about one A3 press in five is no longer shown as a remote with a random serial.")
         Text("Live frequencies, a signal library and IQ analysis",color=Green,fontWeight=FontWeight.Bold)

@@ -2,6 +2,23 @@
 
 All notable changes to KAT Mobile are documented here.
 
+## [1.38.2] - 2026-12-04
+
+KAT 1.38.2's receive core: "Send next code" sends what the remotes send.
+
+### Changed
+
+- **"Send next code" sends what the remotes send** (KAT's core, checked against every remote in KAT's recording
+  library): a Fiat V2 press (Alfa Romeo, Maserati, Jeep, Chrysler) is a wake-up burst and five frames 125 ms
+  apart, not six frames 2 ms apart; VAG Type 4 fobs (Golf 4 era) get their own 46-pair preamble; a Kia V3/V4
+  press opens with the remote's 60 ms carrier; a PSA 2-Button press repeats every 240 ms.
+
+### Fixed
+
+- **Kia V5**: the copies of a press ran into each other and a receiver read one frame of six; each frame now
+  ends with the remote's 4 ms of carrier. **Ford V0**: copies of a press met 48 ms apart; frames are now 100 ms
+  apart throughout, as the remotes send them.
+
 ## [1.38.1] - 2026-12-04
 
 KAT 1.38.1's receive core: VAG's next code as each remote counts, and no more phantom Audi A3 remotes.
