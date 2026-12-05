@@ -2,6 +2,26 @@
 
 All notable changes to KAT Mobile are documented here.
 
+## [1.39.0] - 2026-12-04
+
+A Flipper tab for live reception: USB pulse plots and Bluetooth monitoring (by CooKie).
+
+### Added
+
+- **A dedicated Flipper tab.** Attaching a Flipper Zero over USB-OTG from an idle HackRF screen opens the Flipper
+  view; Start RX streams pulses from the firmware console. **USB Pulse Activity** sweeps pulses-per-update over the
+  last ten seconds with a busy-interval marker; **Live Pulse Spectrum** plots the pulse envelope (0–15.6 kHz) per
+  burst and holds the last capture; **Latest Received Signal** shows the protocol, channel, modulation, time, pulse
+  count and reception count, with Details openable while RX continues.
+- **Bluetooth monitoring over a KAT Pocket Remote companion.** With the companion FAP running on the Flipper,
+  connect over Bluetooth (Find Flipper → Connect Remote) and watch live RSSI in dBm, a recent peak and elapsed RX
+  time; the status names the transport and the active internal/external CC1101. Companion FAPs for Unleashed 095
+  and Doctor 006 ship under `companion/` with source and checksums (GPLv3; they run on the Flipper, not in the app).
+- **Record and export.** Record collects complete captures over an interval; save one as a RAW SUB, pick a frame,
+  or export the session as CSV. New receiver settings for the activity scale and spectrum range.
+
+By CooKie (@viruskrew, #4).
+
 ## [1.38.3] - 2026-12-04
 
 KAT 1.38.3's receive core: a European Ford key's Trunk press reads as Trunk.
