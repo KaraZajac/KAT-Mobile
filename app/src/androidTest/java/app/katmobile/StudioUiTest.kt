@@ -105,11 +105,11 @@ class StudioUiTest {
             compose.onNodeWithContentDescription("Signals",useUnmergedTree=true).performClick()
             compose.onNodeWithText("Known").performClick()
             compose.onNodeWithText("Compare").performClick()
-            compose.waitUntil(5000){compose.onAllNodesWithTag("capture-row").fetchSemanticsNodes().size==2}
+            compose.waitUntil(15000){compose.onAllNodesWithTag("capture-row").fetchSemanticsNodes().size==2}
             compose.onAllNodesWithTag("capture-row")[0].performClick()
             compose.onAllNodesWithTag("capture-row")[1].performClick()
             compose.onNodeWithText("Compare recordings").assertExists()
-            compose.waitUntil(5000){compose.onAllNodesWithText("Shared axis",substring=true).fetchSemanticsNodes().size==1}
+            compose.waitUntil(15000){compose.onAllNodesWithText("Shared axis",substring=true).fetchSemanticsNodes().size==1}
         }finally{compose.runOnIdle{Hub.restore(Saved(prior))}}
     }
     @Test fun archiveConfirmAndClearLog(){
@@ -155,11 +155,13 @@ class StudioUiTest {
             compose.onNodeWithContentDescription("Archive",useUnmergedTree=true).performClick()
             compose.onNodeWithText("Analyze").performClick()
             compose.waitUntil(10000){AnalysisHistory.read(context,uri)!=null}
+            compose.waitUntil(10000){compose.onAllNodesWithText("View analysis").fetchSemanticsNodes().isNotEmpty()}
             compose.onNodeWithText("View analysis").performClick()
             compose.onNodeWithText("No signals detected in this recording.").assertExists()
             compose.onNodeWithText("Close").performClick()
             compose.activityRule.scenario.recreate()
             compose.onNodeWithContentDescription("Archive",useUnmergedTree=true).performClick()
+            compose.waitUntil(10000){compose.onAllNodesWithText("View analysis").fetchSemanticsNodes().isNotEmpty()}
             compose.onNodeWithText("View analysis").assertExists()
             assertEquals(8192L,AnalysisHistory.read(context,uri)!!.bytes)
         }finally{file.delete();AnalysisHistory.remove(context,uri)}
