@@ -17,7 +17,7 @@ public final class BleLink implements RpcPipe.Transport {
     private static final UUID FLOW=UUID.fromString("19ed82ae-ed21-4c9d-4145-228e63fe0000");
     private static final UUID CCC=UUID.fromString("00002902-0000-1000-8000-00805f9b34fb");
     private final Context context;private final BluetoothAdapter adapter;
-    private BluetoothGatt gatt;private BluetoothGattCharacteristic rx,tx,flow;
+    private volatile BluetoothGatt gatt;private BluetoothGattCharacteristic rx,tx,flow;
     private enum Step { CONNECT, DISCOVER, MTU, SUBSCRIBE, READ, WRITE }
     private volatile CompletableFuture<Integer> operation;
     private Step expected;
@@ -31,15 +31,33 @@ public final class BleLink implements RpcPipe.Transport {
     private int credit;
     private final Object creditLock=new Object();
     public final RpcPipe rpc=new RpcPipe(this);
+    public java.util.function.IntConsumer onSignalStrength=value->{};
+    private long nextStrength;
+    private volatile CompletableFuture<Integer> strength;
+    private void sampleStrength() throws InterruptedException {
+        if(SystemClock.elapsedRealtime()<nextStrength)return;
+        nextStrength=SystemClock.elapsedRealtime()+5000;
+        CompletableFuture<Integer> result=new CompletableFuture<>();
+        strength=result;
+        try {
+            if(gatt.readRemoteRssi()) onSignalStrength.accept(result.get(700,TimeUnit.MILLISECONDS));
+            else onSignalStrength.accept(127);
+        } catch(ExecutionException | TimeoutException unavailable){onSignalStrength.accept(127);}
+        finally{strength=null;}
+    }
     public java.util.function.Consumer<String> onLost=s->{};
     public java.util.function.Consumer<String> onProgress=s->{};
     public BleLink(Context c){context=c;adapter=c.getSystemService(BluetoothManager.class).getAdapter();}
     private final BluetoothGattCallback callback=new BluetoothGattCallback(){
         @Override public void onConnectionStateChange(BluetoothGatt g,int status,int state){
             if(state==BluetoothProfile.STATE_CONNECTED && status==0)done(Step.CONNECT,0);
-            else if(state==BluetoothProfile.STATE_DISCONNECTED){closed=true;rpc.fail(new IllegalStateException("Bluetooth disconnected"));disconnected(status);synchronized(creditLock){creditLock.notifyAll();}onLost.accept("Bluetooth disconnected");}
+            else if(state==BluetoothProfile.STATE_DISCONNECTED && g==gatt){closed=true;rpc.fail(new IllegalStateException("Bluetooth disconnected"));disconnected(status);synchronized(creditLock){creditLock.notifyAll();}onLost.accept("Bluetooth disconnected");}
         }
         @Override public void onServicesDiscovered(BluetoothGatt g,int status){done(Step.DISCOVER,status);}
+        @Override public void onReadRemoteRssi(BluetoothGatt g,int rssi,int status){
+            CompletableFuture<Integer> pending=strength;
+            if(g==gatt && pending!=null)pending.complete(status==0?rssi:127);
+        }
         @Override public void onMtuChanged(BluetoothGatt g,int value,int status){if(status==0)mtu=value;done(Step.MTU,status);}
         @Override public void onDescriptorWrite(BluetoothGatt g,BluetoothGattDescriptor d,int status){done(Step.SUBSCRIBE,status);}
         @Override public void onCharacteristicWrite(BluetoothGatt g,BluetoothGattCharacteristic c,int status){done(Step.WRITE,status);}
@@ -69,8 +87,10 @@ public final class BleLink implements RpcPipe.Transport {
         synchronized(commandLock) { exchangeRemoteCommand('L',frame); }
     }
     private byte[] exchangeRemoteCommand(char op,byte[] payload)throws Exception {
+        if("HUMP".indexOf(op)>=0)sampleStrength();
         remoteReplies.clear();
-        send(Wire.cat(new byte[]{'K','P','1',(byte)op},payload));
+        // Read-only polls already receive an application-level acknowledgement.
+        write(Wire.cat(new byte[]{'K','P','1',(byte)op},payload), "HUMPWB".indexOf(op)>=0);
         byte[] reply=remoteReplies.poll(3,TimeUnit.SECONDS);
         if(reply==null || reply.length!=(op=='U' ? 115 : op=='M' ? 111 : 110) || reply[3]!=op)
             throw new IllegalStateException("No response from KAT Pocket Remote. Open it on the Flipper.");
@@ -80,7 +100,8 @@ public final class BleLink implements RpcPipe.Transport {
     }
     private void flow(byte[] b){if(b==null||b.length<4)return;int value=ByteBuffer.wrap(b).getInt();synchronized(creditLock){credit=Math.max(0,Math.min(16384,value));creditLock.notifyAll();}}
     private synchronized void begin(Step step){expected=step;operation=new CompletableFuture<>();}
-    private void await(int seconds)throws Exception {int s=operation.get(seconds,TimeUnit.SECONDS);if(s!=0)throw new IllegalStateException(s==147?"Cannot reach Flipper. Enable its Bluetooth and keep it nearby.":"Bluetooth operation failed ("+s+")");operation=null;}
+    private static final class InvalidHandle extends Exception {}
+    private void await(int seconds)throws Exception {int s=operation.get(seconds,TimeUnit.SECONDS);if(s==1 && (expected==Step.SUBSCRIBE || expected==Step.READ)) throw new InvalidHandle();if(s!=0)throw new IllegalStateException(s==147?"Cannot reach Flipper. Enable its Bluetooth and keep it nearby.":"Bluetooth operation failed ("+s+")");operation=null;}
     private void subscribe(BluetoothGattCharacteristic c,boolean indicate)throws Exception {
         if(c==null)throw new IllegalStateException("Flipper service is incomplete");
         gatt.setCharacteristicNotification(c,true);BluetoothGattDescriptor d=c.getDescriptor(CCC);
@@ -89,7 +110,21 @@ public final class BleLink implements RpcPipe.Transport {
         begin(Step.SUBSCRIBE);if(!gatt.writeDescriptor(d))throw new IllegalStateException("Subscription failed");await(10);
     }
     public void open(BluetoothDevice device)throws Exception {
-        closed=false;onProgress.accept("Connecting to "+device.getName());
+        try { openProfile(device); }
+        catch(InvalidHandle stale) {
+            // The stock SD service and the Remote service reuse UUIDs with different handles.
+            // Some Android stacks keep the previous attribute table after the profile switches.
+            BluetoothGatt previous=gatt;
+            try { previous.getClass().getMethod("refresh").invoke(previous); }
+            catch(ReflectiveOperationException | SecurityException ignored) {}
+            close();
+            Thread.sleep(650);
+            try { openProfile(device); }
+            catch(InvalidHandle again) { throw new IllegalStateException("Bluetooth services changed. Toggle Bluetooth on the phone and reconnect.",again); }
+        }
+    }
+    private void openProfile(BluetoothDevice device)throws Exception {
+        credit=0;mtu=23;closed=false;onProgress.accept("Connecting to "+device.getName());
         begin(Step.CONNECT);gatt=device.connectGatt(context,false,callback,BluetoothDevice.TRANSPORT_LE);await(20);
         if(device.getBondState()!=BluetoothDevice.BOND_BONDED) {
             onProgress.accept("Pairing: confirm the code on your phone and Flipper");
@@ -110,6 +145,11 @@ public final class BleLink implements RpcPipe.Transport {
         begin(Step.READ);if(!gatt.readCharacteristic(flow))throw new IllegalStateException("Flow control unavailable");await(8);
     }
     @Override public void send(byte[] data)throws Exception {
+        write(data,false);
+    }
+    private void write(byte[] data,boolean poll)throws Exception {
+        int mode=poll && (rx.getProperties() & BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE)!=0
+                ? BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE : BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT;
         for(int pos=0;pos<data.length;) {
             int n;
             synchronized(creditLock) {
@@ -118,7 +158,7 @@ public final class BleLink implements RpcPipe.Transport {
                 if(closed||credit==0)throw new IllegalStateException("Bluetooth flow-control timeout");
                 n=Math.min(Math.min(mtu-3,Math.min(128,credit)),data.length-pos);credit-=n;
             }
-            rx.setWriteType(BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT);rx.setValue(Arrays.copyOfRange(data,pos,pos+n));
+            rx.setWriteType(mode);rx.setValue(Arrays.copyOfRange(data,pos,pos+n));
             begin(Step.WRITE);if(!gatt.writeCharacteristic(rx))throw new IllegalStateException("Bluetooth write rejected");await(8);pos+=n;
         }
     }

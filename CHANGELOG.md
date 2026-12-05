@@ -2,6 +2,13 @@
 
 All notable changes to KAT Mobile are documented here.
 
+## [1.40.0] - Unreleased
+
+- Inspect the last 30 seconds of Bluetooth receiver readings while RX continues. Select a reading to recall its tuned channel or open an associated capture. Resize the plot using its corner handle.
+- Compare ten-second INT and EXT windows on a common dBm scale. Receiver gaps stay visible. The Bluetooth connection reports its own signal strength separately.
+- Preview RAW SUB files from the Android document picker or the Flipper SD card. Review timing matches, pulse widths, duration and a paged waveform for both recognized and unknown recordings.
+- Find connection controls, detection alerts and a confirmed display reset on the Flipper tab. The tuning dialog shows the current channel, step size, presets and favorites.
+
 ## [1.39.0] - 2026-12-04
 
 A Flipper tab for live reception: USB pulse plots and Bluetooth monitoring (by CooKie).

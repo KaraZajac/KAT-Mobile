@@ -120,13 +120,13 @@ class StudioUiTest {
         val side=File(file.path+".json").apply{writeText("{}")}
         try{
             compose.onNodeWithContentDescription("Archive",useUnmergedTree=true).performClick()
-            compose.onNodeWithText("Delete").performScrollTo().performClick()
+            compose.onNode(hasText("Delete") and hasAnyAncestor(hasTestTag("archive-file-"+file.name))).performScrollTo().performClick()
             compose.onNodeWithText("No").performClick()
             assertTrue(file.exists()&&side.exists())
             Hub.log("USB test entry")
             compose.onNodeWithText("Clear log").performScrollTo().performClick()
             assertTrue(Hub.logs.value.isEmpty()&&file.exists())
-            compose.onNodeWithText("Delete").performScrollTo().performClick()
+            compose.onNode(hasText("Delete") and hasAnyAncestor(hasTestTag("archive-file-"+file.name))).performScrollTo().performClick()
             compose.onNodeWithText("Yes, delete").performClick()
             assertFalse(file.exists()||side.exists())
         }finally{file.delete();side.delete()}
@@ -153,16 +153,16 @@ class StudioUiTest {
         try{
             file.writeBytes(ByteArray(8192))
             compose.onNodeWithContentDescription("Archive",useUnmergedTree=true).performClick()
-            compose.onNodeWithText("Analyze").performClick()
+            compose.onNode(hasText("Analyze") and hasAnyAncestor(hasTestTag("archive-file-"+file.name))).performClick()
             compose.waitUntil(10000){AnalysisHistory.read(context,uri)!=null}
             compose.waitUntil(10000){compose.onAllNodesWithText("View analysis").fetchSemanticsNodes().isNotEmpty()}
-            compose.onNodeWithText("View analysis").performClick()
+            compose.onNode(hasText("View analysis") and hasAnyAncestor(hasTestTag("archive-file-"+file.name))).performClick()
             compose.onNodeWithText("No signals detected in this recording.").assertExists()
             compose.onNodeWithText("Close").performClick()
             compose.activityRule.scenario.recreate()
             compose.onNodeWithContentDescription("Archive",useUnmergedTree=true).performClick()
             compose.waitUntil(10000){compose.onAllNodesWithText("View analysis").fetchSemanticsNodes().isNotEmpty()}
-            compose.onNodeWithText("View analysis").assertExists()
+            compose.onNode(hasText("View analysis") and hasAnyAncestor(hasTestTag("archive-file-"+file.name))).assertExists()
             assertEquals(8192L,AnalysisHistory.read(context,uri)!!.bytes)
         }finally{file.delete();AnalysisHistory.remove(context,uri)}
     }

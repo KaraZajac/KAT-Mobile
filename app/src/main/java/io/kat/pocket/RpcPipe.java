@@ -13,9 +13,44 @@ public final class RpcPipe {
     private final Map<Integer,CompletableFuture<byte[]>> responses=new ConcurrentHashMap<>();
     private final Wire.Frames frames=new Wire.Frames();
     public RpcPipe(Transport t){transport=t;}
+    private final Map<Integer,BlockingQueue<byte[]>> storageReads=new ConcurrentHashMap<>();
+    /** Stream a standard storage reply in bounded chunks, including repeated directory entries. */
+    public void storage(int request,int response,String path,java.util.function.Consumer<byte[]> file) throws Exception {
+        int id=sequence.incrementAndGet();
+        BlockingQueue<byte[]> chunks=new ArrayBlockingQueue<>(2048);
+        storageReads.put(id,chunks);
+        int bytes=0;
+        try {
+            transport.send(Wire.frame(id,request,Wire.str(1,path)));
+            for(;;) {
+                byte[] body=chunks.poll(8,TimeUnit.SECONDS);
+                if(body==null || body.length==0) throw new IllegalStateException("File transfer interrupted. Exit Remote on the Flipper and retry.");
+                bytes+=body.length;
+                if(bytes>4*1024*1024) throw new IllegalArgumentException("File or directory exceeds the preview limit");
+                Map<Integer,Object> fields=Wire.fields(body);
+                long status=Wire.number(fields,2);
+                if(status!=0) throw new IllegalStateException("Flipper storage returned status "+status);
+                if(fields.containsKey(response)) {
+                    Wire.Reader r=new Wire.Reader(Wire.data(fields,response));
+                    while(r.left()>0) {
+                        long tag=r.vint();
+                        if(tag==10) file.accept(r.take(Math.toIntExact(r.vint())));
+                        else if((tag&7)==0) r.vint();
+                        else if((tag&7)==2) r.take(Math.toIntExact(r.vint()));
+                        else if((tag&7)==1) r.take(8);
+                        else if((tag&7)==5) r.take(4);
+                        else throw new IllegalArgumentException("Unsupported storage field");
+                    }
+                } else throw new IllegalStateException("Missing storage response");
+                if(Wire.number(fields,3)==0) return;
+            }
+        } finally {storageReads.remove(id);}
+    }
     public void feed(byte[] bytes) {
         for(byte[] body:frames.feed(bytes)) {
             Map<Integer,Object> m=Wire.fields(body);int id=(int)Wire.number(m,1),status=(int)Wire.number(m,2);
+            BlockingQueue<byte[]> chunks=storageReads.get(id);
+            if(chunks!=null){if(!chunks.offer(body)){chunks.clear();chunks.offer(new byte[0]);}continue;}
             CompletableFuture<Integer> ack=acks.remove(id);if(ack!=null)ack.complete(status);
             if(m.containsKey(65)) {
                 byte[] packet=Wire.data(Wire.fields(Wire.data(m,65)),1);
@@ -49,5 +84,5 @@ public final class RpcPipe {
             return Arrays.copyOfRange(reply,7,reply.length);
         } finally {responses.remove(id);acks.remove(id);}
     }
-    public void fail(Throwable error){for(CompletableFuture<?> f:acks.values())f.completeExceptionally(error);for(CompletableFuture<?> f:responses.values())f.completeExceptionally(error);acks.clear();responses.clear();}
+    public void fail(Throwable error){for(BlockingQueue<byte[]> q:storageReads.values()){q.clear();q.offer(new byte[0]);}for(CompletableFuture<?> f:acks.values())f.completeExceptionally(error);for(CompletableFuture<?> f:responses.values())f.completeExceptionally(error);acks.clear();responses.clear();}
 }
