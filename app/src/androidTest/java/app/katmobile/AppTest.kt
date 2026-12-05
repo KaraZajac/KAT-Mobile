@@ -104,7 +104,7 @@ class AppTest {
     }
     @Test fun noUsbDeviceCannotBecomeFakeLiveReception(){
         compose.onNodeWithText("Start RX").performClick()
-        compose.onNodeWithText("No HackRF, RTL-SDR or Flipper Zero found.",substring=true).assertExists()
+        compose.onNodeWithText("No HackRF or RTL-SDR found.",substring=true).assertExists()
         assertFalse(Hub.status.value.running)
         compose.onNodeWithText("OK").performClick()
     }
@@ -307,7 +307,7 @@ class AppTest {
         compose.onNodeWithContentDescription("Settings",useUnmergedTree=true).performClick()
         compose.onNodeWithTag("settings-list").performScrollToNode(hasTestTag("flipper-settings"))
         compose.onNodeWithTag("flipper-settings").assertIsDisplayed()
-        compose.onNodeWithText("External CC1101 module, if fitted").assertExists()
+        compose.onNodeWithText("Prefer external CC1101 over USB").assertExists()
         compose.onNodeWithText("Probe the Flipper").assertExists()
     }
     @Test fun nativeCoreRecognizesUnsignedCu8IqForRtlSdr(){
