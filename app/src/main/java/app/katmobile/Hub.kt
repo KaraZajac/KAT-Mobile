@@ -14,6 +14,8 @@ object Hub {
     val manualTune=java.util.concurrent.atomic.AtomicReference<Long?>(null)
     val lastHeard=MutableStateFlow<Map<String,Long>>(emptyMap())
     val lastRecognized=MutableStateFlow<Capture?>(null)
+    data class LiveBurst(val capture:Capture,val receivedAt:Long)
+    val lastFlipperBurst=MutableStateFlow<LiveBurst?>(null)
     val latestReception=MutableStateFlow<Capture?>(null)
     val status=MutableStateFlow(RadioStatus())
     val logs=MutableStateFlow<List<String>>(emptyList())
@@ -25,6 +27,8 @@ object Hub {
     /** The last transmission's result, for the signal details. */
     val txMessage=MutableStateFlow("")
     /** The last Flipper Zero probe's lines (Settings, FLIPPER ZERO). */
+    val verifiedFlipperUsb = MutableStateFlow<String?>(null)
+    val usbModuleFound=MutableStateFlow<Boolean?>(null)
     val flipperProbe=MutableStateFlow<List<String>>(emptyList())
     internal var library:SignalLibrary?=null
         private set
@@ -54,7 +58,7 @@ object Hub {
         if(vault!=null)return
         val v=Vault(context.applicationContext);vault=v
         library=SignalLibrary(context.applicationContext)
-        startLoad({v.load().also{state->runCatching{library?.migrate(state.captures)}.onFailure{notice.value="Signal library could not be opened: "+it.message}}},v::keepAside)
+        startLoad({v.load().let { it.copy(captures=it.captures.map(Capture::identifyPrincetonPreview)) }.also{state->runCatching{library?.migrate(state.captures)}.onFailure{notice.value="Signal library could not be opened: "+it.message}}},v::keepAside)
     }
     /** Read the saved session on a worker thread: on the main thread, the Keystore's AES-GCM and up to 32 MB of
      * JSON held the first screen for seconds on a full session, long enough for Android to report the app as not
@@ -86,10 +90,12 @@ object Hub {
     suspend fun awaitLoaded(){load?.join()}
     @Synchronized fun clearLog(){logs.value=emptyList()}
     @Synchronized fun log(text:String){logs.value=(logs.value+"${java.text.SimpleDateFormat("HH:mm:ss",java.util.Locale.US).format(java.util.Date())} $text").takeLast(200)}
+    @Synchronized fun rememberPocketFrequency(hz:Long){settings.value=settings.value.copy(frequency=hz);persist()}
     @Synchronized fun configure(s:RadioSettings){check(!loading.value){"The saved session is still opening"};check(!status.value.running&&!offlineBusy.value){"Stop reception or analysis before changing settings"};s.validate();settings.value=s;persist()}
     @Synchronized fun add(c:Capture){
         val identity=c.identity
-        val same=captures.value.lastOrNull{it.frequency==c.frequency&&it.modulation==c.modulation&&it.identity==identity}
+        val same=captures.value.lastOrNull{it.frequency==c.frequency && it.modulation==c.modulation && it.identity==identity &&
+                it.source==c.source}
         // A repeat counts on the first reception, whose pulses the entry keeps: its measurement (SNR, offset) stays with them.
         if(same!=null&&(settings.value.ignoreDuplicates||c.time-same.time<500)){
             captures.value=captures.value.map{if(it.id==same.id)it.copy(repeats=it.repeats+1,
@@ -104,6 +110,11 @@ object Hub {
             latestReception.value=c
         }
         latestReception.value?.let{entry->runCatching{library?.put(entry,c.time)}.onFailure{notice.value="Signal not saved to library: "+it.message}}
+        if(c.source=="Pocket BLE live" || c.source==RadioKind.FLIPPER.label) {
+            if(c.edgePreview==null) LedRecording.accept(c)
+            lastFlipperBurst.value=LiveBurst(c.copy(id=latestReception.value?.id ?: c.id,repeats=latestReception.value?.repeats ?: c.repeats),android.os.SystemClock.elapsedRealtime())
+            log("Flipper · "+captureSource(c)+" · "+c.protocol+" · "+(c.edgePreview?.let{"transition preview · ${it.peak} dBm"} ?: c.rfPeak?.let{"peak ${it.peakDbm} dBm"} ?: "${c.pulses.size} pulses"))
+        }
         if(!offlineBusy.value){
             val entry=latestReception.value
             if(entry!=null){
@@ -130,8 +141,33 @@ object Hub {
         log(txMessage.value)
         persist()
     }
-    @Synchronized fun delete(ids:Set<String>,all:Boolean=false){library?.hide(if(all)null else ids);if(all||lastRecognized.value?.id in ids)lastRecognized.value=null;removed=captures.value.filter{it.id in ids};captures.value=captures.value.filterNot{it.id in ids};persist()}
-    @Synchronized fun undo(){library?.hide(null,true);captures.value=bounded((captures.value+removed).distinctBy{it.id}.sortedBy{it.time});removed=emptyList();persist()}
+    private var removedTimes = emptyMap<String,Long>()
+    @Synchronized fun delete(ids:Set<String>,all:Boolean=false) {
+        val targets = if (all) captures.value.mapTo(mutableSetOf()) { it.id } else ids
+        library?.hide(if (all) null else targets)
+        removed = captures.value.filter { it.id in targets }
+        removedTimes = lastHeard.value.filterKeys { all || it in targets }
+        captures.value = if (all) emptyList() else captures.value.filterNot { it.id in targets }
+        lastHeard.value = if (all) emptyMap() else lastHeard.value - targets
+        fun newest(knownOnly:Boolean):Capture? {
+            val times = lastHeard.value
+            val entry = captures.value.filter { !knownOnly || it.protocol.isNotBlank() && !it.protocol.equals("Unknown",true) }
+                .maxByOrNull { times[it.id] ?: it.time } ?: return null
+            return entry.copy(time=times[entry.id] ?: entry.time)
+        }
+        if (all || lastFlipperBurst.value?.capture?.id in targets) lastFlipperBurst.value=null
+        if (all || latestReception.value?.id in targets) latestReception.value = newest(false)
+        if (all || lastRecognized.value?.id in targets) lastRecognized.value = newest(true)
+        persist()
+    }
+    @Synchronized fun undo(){
+        library?.hide(null,true)
+        captures.value=bounded((captures.value+removed).distinctBy{it.id}.sortedBy{it.time})
+        lastHeard.value=removedTimes+lastHeard.value
+        removed=emptyList()
+        removedTimes=emptyMap()
+        persist()
+    }
     @Synchronized fun persist(){
         if(!readable)return
         // Never over a session still being read: once it is in.

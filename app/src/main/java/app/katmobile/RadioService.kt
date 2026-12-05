@@ -160,10 +160,13 @@ class RadioService:Service() {
         val manager=getSystemService(UsbManager::class.java)
         val device=manager.deviceList.values.firstOrNull{it.deviceName==name&&SdrDevices.isFlipper(it)}
         if(device==null){Hub.notice.value="The Flipper Zero is no longer available";stopIfIdle();return}
+        Hub.verifiedFlipperUsb.value=null
         Hub.flipperProbe.value=listOf("Probing the Flipper Zero…")
         probeJob=scope.launch{
             try{
                 val radio=FlipperUsb(manager,device).use{usb->NativeFlipper.open(usb).use{it.probe()}}
+                Hub.usbModuleFound.value=radio.external_found
+                Hub.verifiedFlipperUsb.value=device.deviceName
                 Hub.flipperProbe.value=radio.report
                 Hub.log("Flipper Zero probe · ${radio.report.joinToString(" · ")}")
             }catch(e:CancellationException){throw e}
@@ -183,6 +186,7 @@ class RadioService:Service() {
         val frequency=s.frequency
         activeDeviceName=device.deviceName
         flipperReceiving=device.deviceName
+        Hub.lastFlipperBurst.value=null
         lastFrequency=frequency
         Hub.lastRecognized.value=null
         Hub.status.value=RadioStatus(running=true,device=SdrDevices.displayName(device),radioKind=RadioKind.FLIPPER,frequency=frequency,message="Opening the Flipper Zero's console…")
@@ -194,30 +198,39 @@ class RadioService:Service() {
                 // At most 60 s a pulse, as a saved session allows: a longer one (the silence a burst
                 // ended on) made the session unreadable at the next start.
                 val pulses=b.pulses.map{Pulse(it>0,minOf(kotlin.math.abs(it),60_000_000))}
-                val match=recognizer.identify(pulses,"AM",frequency,receiverPath=true)
-                if(match==null&&!s.showUnknown)return
-                Hub.add(Capture(frequency=frequency,modulation="AM",protocol=match?.name?:"Unknown",source=RadioKind.FLIPPER.label,
-                    recognition=listOfNotNull(match?.evidence,"Flipper Zero · rx_raw").joinToString(" · "),pulses=pulses).withDecode(match?.decode.orEmpty()))
+                recognizer.flipperReception(pulses,frequency,RadioKind.FLIPPER.label,s.flipperShowUnknown,
+                    "Flipper Zero · rx_raw")?.let(Hub::add)
             }
             try{
                 FlipperUsb(manager,device).use{usb->
                     NativeFlipper.open(usb).use{session->
                         val radio=if(s.flipperExternal)useFlipperRadio(session,true) else null
+                        if(s.flipperExternal){
+                            Hub.usbModuleFound.value=radio?.external_found
+                            Hub.verifiedFlipperUsb.value=device.deviceName
+                        }
                         session.startRx(frequency)
-                        Hub.status.value=Hub.status.value.copy(firmware=usb.description,
+                        val started=SystemClock.elapsedRealtime()
+                        Hub.status.value=Hub.status.value.copy(firmware=usb.description,usbRxStartedMs=started,flipperRxRadio=if(radio?.rx==1) "EXT" else "INT",
                             message=if(s.hopping)"Reception is active · a Flipper does not hop: ${"%.3f".format(java.util.Locale.US,frequency/1e6)} MHz only" else "Reception is active")
                         Hub.log("Flipper Zero RX opened · ${usb.description} · subghz rx_raw $frequency"+(radio?.let{" · ${it.summary}"}?:""))
-                        var refresh=SystemClock.elapsedRealtime();var counted=0L
+                        var refresh=started;var counted=usb.bytesReceived
+                        var pulseCount=0
+                        val activity=ArrayDeque<PulseActivitySample>()
                         while(isActive){
                             flipperTx.getAndSet(null)?.let{sendOnFlipper(session,it)}
                             val out=session.pump()
+                            pulseCount+=out.pulse_count
                             out.bursts.forEach(::accept)
                             if(out.closed)error(out.error?:"The Flipper's console closed (unplugged?)")
                             out.error?.let{error("Flipper Zero: $it")}
                             val now=SystemClock.elapsedRealtime()
                             if(now-refresh>=200){
                                 val total=usb.bytesReceived
-                                Hub.status.update{it.copy(bytes=total,bytesPerSecond=(total-counted)*1000/(now-refresh).coerceAtLeast(1))}
+                                while(activity.isNotEmpty() && activity.first().timeMs<now-10000)activity.removeFirst()
+                                activity.addLast(PulseActivitySample(now,pulseCount))
+                                pulseCount=0
+                                Hub.status.update{it.copy(bytes=total,bytesPerSecond=(total-counted)*1000/(now-refresh).coerceAtLeast(1),usbPulseActivity=activity.toList())}
                                 counted=total;refresh=now
                             }
                         }
@@ -227,6 +240,7 @@ class RadioService:Service() {
             }catch(_:CancellationException){}
             catch(e:Exception){Hub.log("RX stopped: ${e.message}");Hub.notice.value=e.message?:"Flipper Zero reception interrupted"}
             finally{
+                LedRecording.stop()
                 flipperReceiving=null
                 flipperTx.getAndSet(null)?.let{txFailed(IllegalStateException("the Flipper stopped receiving before it was sent"));Hub.status.update{it.copy(transmitting=false)}}
                 Hub.status.value=Hub.status.value.copy(running=false,message="Reception stopped",bytesPerSecond=0,recording="")

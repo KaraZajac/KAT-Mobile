@@ -10,11 +10,11 @@ import java.util.UUID
 data class RadioSettings(
     val frequency:Long=433_920_000, val sampleRate:Int=2_000_000,
     val lna:Int=32, val vga:Int=32, val amp:Boolean=false,
-    val bandwidth:Int=1_750_000, val modulation:String="AUTO",
+    val bandwidth:Int=1_750_000, val modulation:String="AM",
     val hopping:Boolean=false, val hopFrequencies:String="315,390,430.50,433.92,434.25,434.42,868.35",
     val hopDwellMs:Int=1000, val thresholdDb:Int=10, val minimumPulseUs:Int=20,
     val burstGapUs:Int=20000, val maxCaptures:Int=500,
-    val showUnknown:Boolean=true, val ignoreDuplicates:Boolean=true,
+    val flipperPeakDbm:Int=-65, val flipperShowUnknown:Boolean=true, val showUnknown:Boolean=true, val ignoreDuplicates:Boolean=true,
     val autosave:Boolean=true, val includeRaw:Boolean=true, val recordingQuotaMb:Int=1024,
     val fontSize:Int=13, val keepScreen:Boolean=true,
     /** TX power, desktop KAT's `tx_vga_gain` / `tx_amp` (its default: full power). */
@@ -31,7 +31,8 @@ data class RadioSettings(
         require(sampleRate in listOf(2_000_000,4_000_000,8_000_000,10_000_000,16_000_000,20_000_000)){"Unsupported sample rate"}
         require(lna in 0..40&&lna%8==0&&vga in 0..62&&vga%2==0){"LNA: 0–40 / 8 dB; VGA: 0–62 / 2 dB"}
         require(bandwidth in Wire.bandwidths&&bandwidth<=sampleRate){"Choose a filter no wider than the sample rate"}
-        require(modulation in listOf("AUTO","AM","FM"))
+        require(modulation in listOf("AM","FM"))
+        require(flipperPeakDbm in -100..-30){"Flipper peak threshold must be −100 to −30 dBm"}
         frequencies();require(hopDwellMs in 250..30000)
         require(thresholdDb in 3..40&&minimumPulseUs in 4..1000&&burstGapUs in 1000..200000)
         require(maxCaptures in 10..2000&&recordingQuotaMb in 100..100000&&fontSize in 10..22)
@@ -53,13 +54,16 @@ data class Capture(
     /** Where KAT's receiver measured the burst, in Hz from [frequency] (the carrier, or the centre of the two FSK tones); null when nothing measured it (an imported file, a session saved by an earlier version). */
     val offsetHz:Double?=null,
     /** The preset an imported `.sub` / `.fob` was recorded with, as `.sub` header lines (`Preset:`, and for a custom CC1101 preset `Custom_preset_module` / `Custom_preset_data`); empty for the app's own receptions. Transmissions and exports keep it, as desktop KAT keeps a capture's `rf_preset`. */
-    val subPreset:String=""
+    val subPreset:String="",
+    val recentPeakDbm:Int?=null, val rfPeak:RfPeak?=null, val edgePreview:EdgePreview?=null
 ){
     val durationUs get()=pulses.sumOf{it.duration_us.toLong()}
     /** The whole pulse train (from the first pulse, without the trailing gap) in 20 µs steps. */
     val fingerprint get()=pulses.dropWhile{!it.level}.dropLastWhile{!it.level&&it.duration_us>=3000}.map{(if(it.level)1 else -1)*(it.duration_us/20)}.hashCode()
     /** What makes two receptions one signal, as desktop KAT's duplicate check: a decode's protocol, data (its first 64 bits), serial, button and counter, so every press, and every send of a press whose sends differ (Ford V1's flags), is its own; for a signal KAT does not decode, the whole pulse train. (It used to be the first 256 pulses for every signal: a Ford V1 press is all preamble there, so every press and button of a remote became one entry.) */
     val identity:String get(){
+        if(rfPeak!=null || edgePreview!=null)return "rf-peak|$id"
+        if(source=="Pocket Bluetooth")return "pocket|$protocol|$metadata"
         val data=decode.takeIf{it.isNotBlank()}?.let{runCatching{JsonParser.parseString(it).asJsonObject["data"]?.takeIf{d->d.isJsonPrimitive}?.asString}.getOrNull()}
         return if(protocol!="Unknown"&&data!=null)"decode|$protocol|$data|$serial|$button|$counter" else "pulses|$fingerprint"
     }
@@ -113,20 +117,27 @@ val TX_POWER_STEPS=listOf(47 to true,40 to true,30 to true,47 to false,40 to fal
 fun txPowerLabel(gain:Int,amp:Boolean)="$gain dB"+if(amp)" + amp" else ""
 data class Saved(val settings:RadioSettings=RadioSettings(),val captures:List<Capture> = emptyList())
 data class IqSpec(val rate:Int,val center:Long,val target:Long){val offsetHz get()=(target-center).toDouble()}
+data class PulseActivitySample(val timeMs:Long,val count:Int)
 data class RadioStatus(val running:Boolean=false,val device:String="No device",val firmware:String="",
     val radioKind:RadioKind?=null,val activeSampleRate:Int=2_000_000,
     val message:String="Connect HackRF or RTL-SDR using USB OTG",val frequency:Long=433_920_000,
     val hopIndex:Int=0,val hopTotal:Int=0,val hopSwitches:Long=0,
     val bytes:Long=0,val bytesPerSecond:Long=0,val gaps:Long=0,val powerDb:Float=-100f,
-    val spectrum:List<Float> = emptyList(),val spectrumCenter:Long=0L,val recording:String="",val recordingBytes:Long=0,val transmitting:Boolean=false)
+    val flipperRxRadio:String="",val usbRxStartedMs:Long=0,val usbPulseActivity:List<PulseActivitySample> = emptyList(),
+    val rssiHistory:List<Int> = emptyList(),val spectrum:List<Float> = emptyList(),val spectrumCenter:Long=0L,val recording:String="",val recordingBytes:Long=0,val transmitting:Boolean=false)
 
 object StateFormat {
     val gson=Gson()
     private fun merge(default:JsonObject,incoming:JsonObject):JsonObject=default.deepCopy().also{out->incoming.entrySet().forEach{(k,v)->if(!v.isJsonNull)out.add(k,if(v.isJsonObject&&out[k]?.isJsonObject==true)merge(out[k].asJsonObject,v.asJsonObject)else v)}}
     fun decode(text:String):Saved {
         require(text.length<32*1024*1024)
-        val root=merge(gson.toJsonTree(Saved()).asJsonObject,JsonParser.parseString(text).asJsonObject)
+        val incoming=JsonParser.parseString(text).asJsonObject
+        val root=merge(gson.toJsonTree(Saved()).asJsonObject,incoming)
         root.add("settings",merge(gson.toJsonTree(RadioSettings()).asJsonObject,root["settings"].asJsonObject))
+        val settings=root.getAsJsonObject("settings")
+        if(settings.get("modulation")?.asString=="AUTO") settings.addProperty("modulation","AM")
+        if(incoming.getAsJsonObject("settings")?.has("flipperShowUnknown")!=true)
+            settings.addProperty("flipperShowUnknown",settings.get("showUnknown").asBoolean)
         val items=com.google.gson.JsonArray()
         root["captures"].asJsonArray.forEach{items.add(merge(gson.toJsonTree(Capture()).asJsonObject,it.asJsonObject))}
         root.add("captures",items)

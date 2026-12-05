@@ -43,6 +43,7 @@ pub struct FlipperBurst {
 pub struct PumpOutput {
     /// Bursts completed since the last call.
     pub bursts: Vec<FlipperBurst>,
+    pub pulse_count: u32,
     /// Why receiving ended, when it did (the Flipper ended `rx_raw`, or the console closed), or why
     /// it did not start again after a transmission.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -55,6 +56,7 @@ pub struct PumpOutput {
 /// (0 built-in, 1 external), a line on them, and the probe's lines when one ran.
 #[derive(Debug, Default, Serialize)]
 pub struct RadioReport {
+    pub external_found: Option<bool>,
     pub rx: u8,
     pub tx: u8,
     pub summary: String,
@@ -111,6 +113,7 @@ impl FlipperSession {
         RadioReport {
             rx,
             tx,
+            external_found: probe.and_then(|p| p.external_found),
             summary: probe.map_or_else(|| "built-in radio".to_string(), |p| p.summary(self.radio)),
             report: probe.map(FlipperProbe::report).unwrap_or_default(),
         }
@@ -239,7 +242,8 @@ impl FlipperSession {
                 end_us: c.on_air.map_or(0, |t| t.end_us),
             })
             .collect();
-        PumpOutput { bursts, error, closed: self.console.broken }
+        let pulse_count = self.rx.as_mut().map_or(0, |r| std::mem::take(&mut r.pending_pulse_count));
+        PumpOutput { bursts, pulse_count, error, closed: self.console.broken }
     }
 }
 
