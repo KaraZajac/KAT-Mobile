@@ -2,6 +2,15 @@
 
 All notable changes to KAT Mobile are documented here.
 
+## [1.38.3] - 2026-12-04
+
+KAT 1.38.3's receive core: a European Ford key's Trunk press reads as Trunk.
+
+### Fixed
+
+- **Ford V3 (EU): a Trunk press read as Lock** (KAT's core). The EU button byte is Ford's code inverted; a 2017
+  Ford C-Max's Trunk (`0xF8`) now reads as Trunk.
+
 ## [1.38.2] - 2026-12-04
 
 KAT 1.38.2's receive core: "Send next code" sends what the remotes send.

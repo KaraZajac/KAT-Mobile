@@ -581,6 +581,8 @@ internal fun captureChannel(c:Capture):String{
 
 @Composable private fun WhatsNew(close:()->Unit){
     AlertDialog(onDismissRequest=close,title={Text("What's new · ${BuildConfig.VERSION_NAME}")},text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)){
+        Text("Ford V3: Trunk reads as Trunk",color=Green,fontWeight=FontWeight.Bold)
+        Text("A European Ford key's Trunk press (Ford V3, as a 2017 C-Max sends it) was shown as Lock. The button now reads as the key sends it: Lock, Unlock, Trunk or Panic.")
         Text("Next codes shaped like the remotes'",color=Green,fontWeight=FontWeight.Bold)
         Text("\"Send next code\" now sends what the remotes send, checked against every remote in KAT's recording library: a Fiat V2 press (Alfa Romeo, Maserati, Jeep, Chrysler) is a wake-up burst and five frames 125 ms apart, VAG Golf 4-era fobs get their own shorter preamble, a Kia V3/V4 press opens with the remote's 60 ms carrier, and PSA 2-Button repeats every 240 ms. Kia V5 copies no longer run into each other, and Ford V0 frames stay 100 ms apart.")
         Text("VAG: the next code as the remote counts",color=Green,fontWeight=FontWeight.Bold)
