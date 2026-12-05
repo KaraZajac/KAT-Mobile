@@ -32,7 +32,7 @@ class ReceivePipeline(
     private fun accept(json:String){
         val out=gson.fromJson(json,RxOutput::class.java);active=out.active;powerDb=out.powerDb
         for(b in out.bursts){
-            if(settings.modulation!="AUTO"&&settings.modulation!=b.modulation)continue
+            if(settings.modulation!=b.modulation)continue
             if(b.pulses.size !in 8..32768||b.pulses.any{it==0||it==Int.MIN_VALUE})continue
             val pulses=b.pulses.map{Pulse(it>0,abs(it))}
             val match=recognizer.identify(pulses,b.modulation,frequency,receiverPath=true)

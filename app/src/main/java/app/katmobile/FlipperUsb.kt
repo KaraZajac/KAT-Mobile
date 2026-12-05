@@ -161,9 +161,9 @@ internal object NativeFlipper {
     /** A burst the core cut out of the stream: pulses (+ HIGH, − LOW, µs), and when it was on air (µs into the receive session). */
     data class Burst(val pulses:IntArray=intArrayOf(),val start_us:Long=0,val end_us:Long=0)
     /** One read of the stream: the bursts it completed; why receiving ended, if it did; whether the console is gone. */
-    data class Pump(val bursts:List<Burst> = emptyList(),val error:String?=null,val closed:Boolean=false)
+    data class Pump(val bursts:List<Burst> = emptyList(),val pulse_count:Int=0,val error:String?=null,val closed:Boolean=false)
     /** The radios a session uses (0 the built-in CC1101, 1 an external module), a line on them, and a probe's lines (desktop KAT's `:flipper`). */
-    data class Radio(val rx:Int=0,val tx:Int=0,val summary:String="",val report:List<String> = emptyList())
+    data class Radio(val external_found:Boolean?=null,val rx:Int=0,val tx:Int=0,val summary:String="",val report:List<String> = emptyList())
 
     class Session internal constructor(private val handle:Long):AutoCloseable {
         /** `subghz rx_raw` at [frequency]; the Flipper's refusal, in words, as the exception. */

@@ -51,6 +51,23 @@ internal class SignalLibrary(context:Context):SQLiteOpenHelper(context,"signals.
             captures.forEach{db.insertWithOnConflict("records",null,values("live",it,it.time),SQLiteDatabase.CONFLICT_IGNORE)}
             db.execSQL("INSERT INTO migrations VALUES ('session')")
         }
+        val repaired=db.rawQuery("SELECT 1 FROM migrations WHERE name='paired-led-v1'",null).use{it.moveToFirst()}
+        if(!repaired){
+            val ids=db.rawQuery("SELECT id FROM records WHERE collection='live' AND protocol='Unknown'",null).use{cursor->
+                buildList { while(cursor.moveToNext()) add(cursor.getString(0)) }
+            }
+            for(id in ids){
+                val old=readCapture(db,id,"live",false) ?: continue
+                val updated=old.identifyPrincetonPreview()
+                if(updated===old) continue
+                val fields=ContentValues().apply {
+                    put("protocol",updated.protocol)
+                    put("payload",vault.seal(StateFormat.gson.toJson(updated).toByteArray()))
+                }
+                db.update("records",fields,"collection='live' AND id=?",arrayOf(id))
+            }
+            db.execSQL("INSERT INTO migrations VALUES ('paired-led-v1')")
+        }
     }
     fun replace(captures:List<Capture>)=transaction{db->
         db.delete("records","collection='live'",null)

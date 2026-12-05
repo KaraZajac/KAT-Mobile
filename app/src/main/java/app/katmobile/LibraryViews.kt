@@ -78,9 +78,12 @@ import java.util.Locale
     AlertDialog(onDismissRequest=close,title={Text(c?.protocol?:"Recording")},text={Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
         c?.let{r->
             Text(captureChannel(r)+"  ·  "+r.modulation,color=Cyan)
+            Text(captureSource(r),color=Dim,fontFamily=MeterFont,fontSize=12.sp)
+            if(r.edgePreview!=null) SavedEdgePreview(r.edgePreview) else if(r.rfPeak!=null) SavedRfPeak(r.rfPeak) else {
             Text("${r.pulses.size} pulses  ·  ${r.durationUs/1000.0} ms")
             PulsePlot(r,Modifier.fillMaxWidth().height(90.dp))
-            Row{listOf("sub","json").forEach{kind->TextButton(onClick={format=kind;picker.launch("KAT_${r.id}.$kind")},enabled=kind!="sub"||r.pulses.isNotEmpty()){Text("Export "+kind.uppercase())}}}
+            }
+            if(r.edgePreview==null) Row{listOf("sub","json").forEach{kind->TextButton(onClick={format=kind;picker.launch("KAT_${r.id}.$kind")},enabled=kind!="sub"||r.pulses.isNotEmpty()){Text("Export "+kind.uppercase())}}}
         }
-    }},confirmButton={TextButton(onClick=close){Text("Close")}})
+    }},dismissButton={if(collection=="live" && c!=null)TextButton(onClick={Hub.delete(setOf(id));close()}){Text("Delete signal",color=MaterialTheme.colorScheme.error)}},confirmButton={TextButton(onClick=close){Text("Close")}})
 }

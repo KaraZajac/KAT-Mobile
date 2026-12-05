@@ -781,6 +781,7 @@ impl RxStream {
 pub(crate) struct Receiving {
     pub(crate) frequency: u32,
     parser: RawParser,
+    pub(crate) pending_pulse_count: u32,
     stream: RxStream,
 }
 
@@ -788,7 +789,7 @@ impl Receiving {
     /// Start `rx_raw` at `frequency` (with doctor-firmware's `preset`), its pulses going to `stream`.
     pub(crate) fn start(console: &mut Console, frequency: u32, preset: Option<&str>, stream: RxStream) -> Result<Self> {
         console.start_rx(frequency, preset)?;
-        let mut r = Self { frequency, parser: RawParser::default(), stream };
+        let mut r = Self { frequency, parser: RawParser::default(), pending_pulse_count: 0, stream };
         let early = std::mem::take(&mut console.pending);
         r.feed(&early);
         Ok(r)
@@ -813,7 +814,10 @@ impl Receiving {
         self.parser.push(bytes, &mut items);
         for item in items {
             match item {
-                RawItem::Pulse(p) => self.stream.push(p),
+                RawItem::Pulse(p) => {
+                    self.pending_pulse_count += 1;
+                    self.stream.push(p);
+                }
                 RawItem::Break => self.stream.brk(),
             }
         }

@@ -80,3 +80,17 @@ class ProtocolRecognizer {
         return crc
     }
 }
+
+/** Common Android receive decision for complete AM/OOK frames from either Flipper transport. */
+internal fun ProtocolRecognizer.flipperReception(pulses:List<Pulse>,frequency:Long,source:String,
+    showUnknown:Boolean,transportNote:String,ledButton:Int?=null,peakDbm:Int?=null):Capture? {
+    if(pulses.isEmpty() || pulses.any { it.duration_us<=0 }) return null
+    val match=identify(pulses,"AM",frequency,receiverPath=true)
+    val name=match?.name ?: if(ledButton!=null) "Princeton" else "Unknown"
+    if(name=="Unknown" && !showUnknown) return null
+    return Capture(frequency=frequency,protocol=name,source=source,pulses=pulses,
+        serial=if(ledButton!=null) "0073150" else "",
+        button=ledButton?.let{"0x%02X".format(it)}.orEmpty(),
+        recognition=if(ledButton!=null) transportNote else listOfNotNull(match?.evidence,transportNote).joinToString(" · "),
+        recentPeakDbm=peakDbm).withDecode(match?.decode.orEmpty())
+}

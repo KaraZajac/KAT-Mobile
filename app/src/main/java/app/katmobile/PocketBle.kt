@@ -1,0 +1,746 @@
+package app.katmobile
+
+
+
+import android.Manifest
+
+import android.annotation.SuppressLint
+
+import android.app.AlertDialog
+
+import android.bluetooth.BluetoothDevice
+
+import android.bluetooth.BluetoothManager
+
+import android.content.pm.PackageManager
+
+import android.os.Build
+
+import androidx.activity.ComponentActivity
+
+import io.kat.pocket.BleLink
+
+import io.kat.pocket.Wire
+
+import kotlinx.coroutines.*
+
+import kotlinx.coroutines.flow.MutableStateFlow
+
+
+
+/** Foreground-only Princeton LED reception using the KAT Pocket 0.5 remote service. */
+
+internal object PocketBle {
+
+    val active = MutableStateFlow(false)
+
+    val ready = MutableStateFlow(false)
+
+    private var startGate = CompletableDeferred<Unit>()
+
+    fun beginReception() { if (ready.value) startGate.complete(Unit) }
+
+    private suspend fun awaitReception(checkLink: () -> Unit) {
+
+        Hub.log("Flipper Bluetooth connected")
+        ready.value = true
+
+        while (withTimeoutOrNull(1200) { startGate.await(); true } != true) checkLink()
+
+        ready.value = false
+
+    }
+
+    private var session: Job? = null
+
+    val selected = MutableStateFlow<BluetoothDevice?>(null)
+
+    var standalone = false
+
+        private set
+
+    private val pendingHz=java.util.concurrent.atomic.AtomicLong()
+
+    fun validRx(hz:Long)=hz in 281000000L..361000000L || hz in 378000000L..481000000L || hz in 749000000L..962000000L
+
+    fun tune(hz:Long){ pendingHz.set(hz) }
+
+    @Volatile private var remoteLink: BleLink? = null
+
+    fun startSelected(activity: ComponentActivity) { selected.value?.let { start(activity,it) } }
+
+
+
+    @SuppressLint("MissingPermission")
+
+    fun choose(activity: ComponentActivity) {
+
+        if (Build.VERSION.SDK_INT >= 31 &&
+
+            activity.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
+
+            Hub.notice.value = "Allow Nearby devices to connect."
+
+            return
+
+        }
+
+        val adapter = activity.getSystemService(BluetoothManager::class.java)?.adapter
+
+        if (adapter == null) {
+
+            Hub.notice.value = "Bluetooth is unavailable on this phone."
+
+            return
+
+        }
+
+        if (!adapter.isEnabled) {
+
+            activity.startActivity(android.content.Intent(android.bluetooth.BluetoothAdapter.ACTION_REQUEST_ENABLE))
+
+            return
+
+        }
+
+        val devices = adapter.bondedDevices.filter { it.name.orEmpty().contains("Flipper", true) }
+
+        val prefs = activity.getSharedPreferences("flipper_connections", 0)
+
+        val saved = prefs.getStringSet("saved", emptySet()).orEmpty()
+
+        val entries = devices.sortedByDescending { it.address in saved }
+
+        AlertDialog.Builder(activity).setTitle("Find Flipper")
+
+            .setItems(entries.map { (if (it.address in saved) "Reconnect · " else "") + it.name }.toTypedArray()) { _, index ->
+
+                val device = entries[index]
+
+                val dialog = AlertDialog.Builder(activity).setTitle(device.name)
+
+                    .setMessage("Open KAT Pocket Remote on the Flipper, then connect. For Pocket 0.5 firmware, choose Pocket 0.5.")
+
+                fun connect(isRemote: Boolean) {
+
+                    standalone = isRemote
+
+                    selected.value = device
+
+                    prefs.edit().putStringSet("saved", saved + device.address).apply()
+
+                    start(activity,device)
+
+                }
+
+                dialog.setPositiveButton("Connect Remote") { _, _ -> connect(true) }
+
+                    .setNegativeButton("Pocket 0.5") { _, _ -> connect(false) }
+
+                if (device.address in saved) dialog.setNeutralButton("Forget") { _, _ ->
+
+                    prefs.edit().putStringSet("saved", saved - device.address).apply()
+
+                    if(selected.value == device) selected.value = null
+
+                }
+
+                dialog.show()
+
+            }
+
+            .setPositiveButton("Pair a device") { _, _ ->
+
+                activity.startActivity(android.content.Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS))
+
+            }.setNegativeButton("Cancel", null).show()
+
+    }
+
+
+
+    private data class State(val flags: Int, val hz: Long, val count: Long, val config: ByteArray, val history: Int, val file: String)
+
+    private fun state(link: BleLink): State {
+
+        val r = Wire.Reader(link.rpc.call(2, byteArrayOf()))
+
+        val flags = r.u8()
+
+        val hz = r.u32()
+
+        r.i32()
+
+        val count = r.u32()
+
+        repeat(5) { r.u32() }
+
+        val config = r.take(4)
+
+        r.take(9)
+
+        val history = r.u8()
+
+        r.string() // firmware notice
+
+        return State(flags, hz, count, config, history, r.string())
+
+    }
+
+
+
+    @SuppressLint("MissingPermission")
+
+    private fun start(activity: ComponentActivity, device: BluetoothDevice) {
+
+        if (active.value || Hub.status.value.running || Hub.offlineBusy.value) return
+
+        active.value = true
+
+        startGate = CompletableDeferred()
+
+        val link = BleLink(activity.applicationContext)
+
+        val job = CoroutineScope(Dispatchers.IO).launch(start = CoroutineStart.LAZY) {
+
+            var remote = false
+
+            var started = false
+
+            var stream = false
+
+            var saved: ByteArray? = null
+
+            try {
+
+                Hub.status.value = RadioStatus(message = "Connecting to Pocket via Bluetooth…")
+
+                link.open(device)
+
+                ensureActive()
+
+                if (standalone) {
+
+                    fun helloFlags():Int{
+                        val flags=link.remoteCommand('H')[5].toInt()
+                        Hub.status.value=Hub.status.value.copy(flipperRxRadio=if(flags and 2!=0) "EXT" else "INT")
+                        return flags
+                    }
+                    val capabilities=helloFlags()
+                    val supportsRssi=capabilities and 0x80 != 0
+                    val supportsUnknown=capabilities and 0x40 != 0
+                    val hasPreview=capabilities and 0x20 != 0
+                    val triggerThreshold=Hub.settings.value.flipperPeakDbm
+                    val ledPreview=capabilities and 0x10 != 0
+                    val previewDecoder=ProtocolRecognizer()
+                    fun fetchPreview() {
+                        val report=link.remoteCommand('W')
+                        val c=EdgePreview.read(report,triggerThreshold,System.currentTimeMillis()) ?: return
+                        if(ledPreview && report[5].toInt() and 0x10!=0){
+                            val us=EdgePreview.ledDurations(link.remoteCommand('B'))
+                            val trace=requireNotNull(c.edgePreview).copy(ledUs=us,
+                                ledEndOffsetMs=java.nio.ByteBuffer.wrap(report).order(java.nio.ByteOrder.LITTLE_ENDIAN).getInt(82))
+                            val match=previewDecoder.identify(us.mapIndexed{i,t->Pulse(i%2==0,t)},"AM",c.frequency,true)
+                            // The Remote supplies timings; the phone identifies the LED frame.
+                            Hub.add(c.copy(edgePreview=trace,protocol=match?.name ?: "Unknown",
+                                    recognition="Peak-triggered LED frame · measured HIGH/LOW timings").identifyPrincetonPreview())
+                        } else if(Hub.settings.value.flipperShowUnknown) Hub.add(c)
+                    }
+                    val peaks=RfPeakRecorder(Hub.settings.value.flipperPeakDbm)
+                    fun savePeak(peak:RfPeak?,hz:Long) {
+                        if(peak==null || !Hub.settings.value.flipperShowUnknown) return
+                        Hub.add(Capture(frequency=hz,protocol="Unknown",source="Pocket BLE live",
+                            rfPeak=peak,recentPeakDbm=peak.peakDbm,recognition="RF peak · RSSI recording"))
+                    }
+                    val rssi=ArrayDeque<Int>(64)
+
+                    awaitReception { helloFlags() }
+
+                    pendingHz.set(0)
+
+                    fun confirmed(reply:ByteArray):Long =
+
+                        java.nio.ByteBuffer.wrap(reply).order(java.nio.ByteOrder.LITTLE_ENDIAN).getInt(10).toLong() and 0xffffffffL
+
+                    val initialHz=Hub.settings.value.frequency
+
+                    require(validRx(initialHz)) { "Choose a CC1101 receive frequency before starting." }
+
+                    var frequency=confirmed(link.remoteTune(initialHz))
+
+                    if(hasPreview) link.configurePreview(if(ledPreview || Hub.settings.value.flipperShowUnknown) triggerThreshold else 0,ledPreview)
+                    val baseline = frameCount(link.remoteCommand('R'))
+                    Hub.lastFlipperBurst.value=null
+
+                    var last = baseline
+
+                    var pulseBytes=0L
+
+                    val recognizer = ProtocolRecognizer()
+
+                    remoteLink = link
+
+                    try {
+
+                        while(isActive) {
+
+                            val requested=pendingHz.getAndSet(0)
+
+                            if(requested!=0L) {
+
+                                try {
+
+                                    val ack=link.remoteTune(requested)
+
+                                    savePeak(peaks.finish(),frequency)
+                                    frequency=confirmed(ack)
+
+                                    last=frameCount(ack)
+                                    rssi.clear()
+
+
+                                    Hub.rememberPocketFrequency(requested)
+
+                                } catch(e:IllegalArgumentException){Hub.notice.value=e.message.orEmpty()}
+
+                            }
+
+                            val report = link.remoteCommand(if(supportsUnknown) 'U' else if(supportsRssi) 'M' else 'P')
+                            if(supportsRssi && report.size>=111 && report[5].toInt() and 1 != 0) {
+                                if(rssi.size==64) rssi.removeFirst()
+                                rssi.addLast(report[110].toInt())
+                            }
+
+                            val flags=report[5].toInt()
+
+                            val antenna=if(flags and 2!=0) "EXT" else "INT"
+
+                            val screen=if(flags and 4!=0) " · Screen off" else ""
+
+                            val count = frameCount(report)
+                            if(hasPreview && flags and 0x20 != 0) fetchPreview()
+                            if(!hasPreview && supportsRssi && report.size>=111 && flags and 1!=0)
+                                savePeak(peaks.read(android.os.SystemClock.elapsedRealtime(),report[110].toInt(),count!=last),frequency)
+
+                            // Manual recording reads the measured PWM frame even without an RSSI trigger.
+                            if(ledPreview && count!=last && LedRecording.state.value.active){
+                                val data=java.nio.ByteBuffer.wrap(report).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                                val us=List(50){i->data.getShort(10+2*i).toInt() and 65535}
+                                val c=Capture(frequency=frequency,source="Pocket BLE live",protocol="Unknown",
+                                    edgePreview=EdgePreview(0,emptyList(),triggerThreshold,0,us)).identifyPrincetonPreview()
+                                if(c.protocol=="Princeton"){
+                                    val pulses=us.mapIndexed{i,t->Pulse(i%2==0,t)}
+                                    LedRecording.accept(c.copy(edgePreview=null,pulses=pulses))
+                                }
+                            }
+                            if(ledPreview) last=count
+                            if(count != last) {
+
+                                val data=java.nio.ByteBuffer.wrap(report).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+
+                                val pulses=List(50){ i -> Pulse(i%2==0,data.getShort(10+2*i).toInt() and 65535) }
+
+                                if(pulses.any { it.duration_us==0 }) {
+                                    Hub.log("Flipper Bluetooth · Incomplete LED frame")
+                                    last=count
+                                    continue
+                                }
+
+                                var word=0
+
+                                for(i in 0 until 48 step 2) {
+
+                                    word=(word shl 1) or (if(pulses[i].duration_us>pulses[i+1].duration_us) 1 else 0)
+
+                                }
+
+                                val ledButton=if(word ushr 4==0x73150) word and 15 else null
+                                recognizer.flipperReception(pulses,frequency,"Pocket BLE live",
+                                    Hub.settings.value.flipperShowUnknown,
+                                    "Pocket Remote · 24-bit LED frame · measured pulses",
+                                    ledButton,rssi.takeLast(4).maxOrNull())?.let(Hub::add)
+                                val skipped=((count-last) and 0xffffffffL)-1
+                                if(skipped>0) Hub.log("Flipper Bluetooth · $skipped intervening LED frames unavailable")
+
+                                pulseBytes+=100
+
+                                last=count
+
+                            }
+
+                            Hub.status.value=RadioStatus(running=true,device=device.name,radioKind=RadioKind.FLIPPER,
+
+                                frequency=frequency,flipperRxRadio=antenna,rssiHistory=rssi.toList(),bytes=pulseBytes,message="KAT Pocket Remote · $antenna$screen · ${(count-baseline) and 0xffffffffL} LED frames")
+
+                            delay(160)
+
+                        }
+
+                    } finally {
+
+                        savePeak(peaks.finish(),frequency)
+                        remoteLink=null
+
+                        if(hasPreview) runCatching {
+                            link.remoteCommand('S')
+                            fetchPreview()
+                        }
+                        runCatching { link.remoteCommand('X') }
+
+                    }
+
+                    return@launch
+
+                }
+
+                var status = link.rpc.start()
+
+                var attempts = 0
+
+                while (status != 0 && attempts++ < 24) {
+
+                    delay(350)
+
+                    status = link.rpc.start()
+
+                }
+
+                check(status == 0) { "Return to KAT Home and disconnect the Pocket companion first." }
+
+                remote = true
+
+                delay(250)
+
+                val hello = Wire.Reader(link.rpc.call(1, byteArrayOf())).string()
+
+                check(hello.contains("0.5.")) { "This test requires KAT Pocket 0.5 firmware." }
+
+                val initial = state(link)
+
+                check(initial.flags and 7 == 0) { "Stop the active Flipper radio session first." }
+
+                fun radioName(s:State)=if(s.flags and 8!=0) "EXT" else "INT"
+                Hub.status.value=Hub.status.value.copy(flipperRxRadio=radioName(initial))
+                awaitReception { Hub.status.value=Hub.status.value.copy(flipperRxRadio=radioName(state(link))) }
+
+                val target = initial.config.copyOf().apply { this[0]=2; this[1]=0; this[2]=0 }
+
+                if (!initial.config.contentEquals(target)) {
+
+                    saved = initial.config
+
+                    link.rpc.call(3, target)
+
+                }
+
+                ensureActive()
+
+                link.rpc.call(30,byteArrayOf(1))
+
+                stream = true
+
+                link.rpc.call(5, byteArrayOf(1))
+
+                started = true
+                Hub.lastFlipperBurst.value=null
+
+                delay(180)
+
+                val rxState=state(link)
+                check(rxState.flags and 1 != 0) { "Radio did not start." }
+
+                var totalBytes = 0L
+
+                var packets = 0L
+
+                var previous = emptyList<Pulse>()
+
+                var lastTick = -1L
+
+                val recognizer = ProtocolRecognizer()
+
+                while (isActive) {
+
+                    val reply = link.rpc.call(31, byteArrayOf())
+
+                    val r = Wire.Reader(reply)
+
+                    val lost = r.u32()
+
+                    val now = r.u32()
+
+                    val queued = r.u8()
+
+                    if (queued > 0) {
+
+                        val tick = r.u32()
+
+                        val count = r.u8()
+
+                        require(count in 2..72 && r.left() == count*4) { "Invalid LED edge packet" }
+
+                        val edges = List(count) {
+
+                            val t = r.i32()
+
+                            Pulse(t > 0, kotlin.math.abs(t))
+
+                        }
+
+                        val adjacent = lastTick >= 0 && ((tick-lastTick) and 0xffffffffL) <= 150 && previous.lastOrNull()==edges.first()
+
+                        val window = if(adjacent) previous + edges.drop(1) else edges
+
+                        previous = edges
+
+                        lastTick = tick
+
+                        totalBytes += count*4
+
+                        packets++
+
+                        val match = recognizer.identify(window, "AM", 433920000, true)
+
+                        if(match != null && match.bits==24 && match.name.startsWith("Princeton")) {
+
+                            val capture = Capture(time=System.currentTimeMillis()-((now-tick) and 0xffffffffL),
+
+                                frequency=433920000,protocol=match.name,source="Pocket BLE live",pulses=window,
+
+                                recognition=match.evidence).withDecode(match.decode)
+
+                            Hub.add(capture)
+
+                        }
+
+                    }
+
+                    Hub.status.value=RadioStatus(running=true, device=device.name, radioKind=RadioKind.FLIPPER,
+
+                        frequency=433920000,flipperRxRadio=radioName(rxState),bytes=totalBytes,gaps=lost,
+
+                        message="Bluetooth live · $packets pulse packets · $lost dropped")
+
+                    if(queued < 2) delay(90)
+
+                }
+
+            } catch (e: CancellationException) { throw e }
+
+            catch (e: Exception) { android.util.Log.w("PocketBle","Receiver session stopped",e); Hub.notice.value = e.cause?.message ?: e.message ?: "Pocket RPC timed out. Return to Pocket Home and reconnect." }
+
+            finally {
+
+                if (stream) runCatching { link.rpc.call(30,byteArrayOf(0)) }
+
+                if (started) runCatching { link.rpc.call(5,byteArrayOf(0)) }
+
+                saved?.let { runCatching { link.rpc.call(3,it) } }
+
+                if (remote) runCatching { link.rpc.call(if (sendingLed) 32 else 18,byteArrayOf()) }
+
+                link.close()
+
+                Hub.status.value = RadioStatus()
+
+                ready.value = false
+
+                LedRecording.stop()
+                active.value = false
+
+            }
+
+        }
+
+        session = job
+
+        job.start()
+
+    }
+
+    private fun frameCount(report: ByteArray) = java.nio.ByteBuffer.wrap(report).order(java.nio.ByteOrder.LITTLE_ENDIAN).getInt(6).toLong() and 0xffffffffL
+
+
+
+    @Volatile private var sendingLed = false
+
+
+
+    suspend fun sendLed(activity: ComponentActivity,capture:Capture) {
+
+        check(!sendingLed) { "An LED command is already in progress." }
+
+        check(!Hub.offlineBusy.value) { "Stop IQ analysis first." }
+
+        val device = checkNotNull(selected.value)
+
+        if (standalone) {
+
+            sendingLed=true
+
+            try {
+
+                withContext(Dispatchers.IO) {
+
+                    val frame=capture.pulses.asSequence().windowed(50).firstOrNull { pulses ->
+
+                        pulses.indices.all { i -> pulses[i].level==(i%2==0) && pulses[i].duration_us in 1..30000 } &&
+
+                        pulses.last().duration_us>=3000 && (0 until 24).all { bit ->
+
+                            (pulses[2*bit].duration_us>pulses[2*bit+1].duration_us)==((0x731503 ushr (23-bit)) and 1==1)
+
+                        }
+
+                    } ?: error("No complete measured frame for the paired LED button in this recording.")
+
+                    val data=java.nio.ByteBuffer.allocate(100).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+
+                    frame.forEach { data.putShort(it.duration_us.toShort()) }
+
+                    val live=remoteLink
+
+                    if(live!=null) live.remoteLed(data.array()) else {
+
+                        check(!active.value) { "Wait for the receiver to connect." }
+
+                        val temporary=BleLink(activity.applicationContext)
+
+                        try {
+
+                            temporary.open(device)
+
+                            temporary.remoteCommand('H')
+
+                            temporary.remoteLed(data.array())
+
+                            temporary.remoteCommand('X')
+
+                        } finally { temporary.close() }
+
+                    }
+
+                }
+
+                Hub.notice.value="Flipper completed the LED transmission."
+
+            } finally { sendingLed=false }
+
+            return
+
+        }
+
+        val resumeRx = active.value && Hub.status.value.running
+
+        check(resumeRx || !Hub.status.value.running) { "Stop the other receiver first." }
+
+        sendingLed = true
+
+        try {
+
+            session?.cancelAndJoin()
+
+            withContext(Dispatchers.IO) {
+
+                val link = BleLink(activity.applicationContext)
+
+                val path = "/ext/kat_led_${java.util.UUID.randomUUID()}.sub"
+
+                val file = listOf("Filetype: Flipper SubGhz Key File", "Version: 1",
+
+                    "Frequency: 433920000", "Preset: FuriHalSubGhzPresetOok650Async",
+
+                    "Protocol: Princeton", "Bit: 24", "Key: 00 00 00 00 00 73 15 03",
+
+                    "TE: 125", "Guard_time: 30", "").joinToString("\n")
+
+                var opened = false
+
+                var uploaded = false
+
+                fun command(kind: Int, data: ByteArray, step: String) {
+
+                    val status = link.rpc.rpc(kind, data)
+
+                    check(status == 0) { "$step failed (Flipper status $status)." }
+
+                }
+
+                try {
+
+                    link.open(device)
+
+                    command(11, Wire.cat(Wire.str(1,path), Wire.bytes(2,Wire.str(4,file))), "LED file transfer")
+
+                    uploaded = true
+
+                    val launchRadio = Wire.cat(Wire.str(1,"KAT Radio"),Wire.str(2,"RPC"))
+
+                    var launch = link.rpc.rpc(16,launchRadio)
+
+                    if (resumeRx) repeat(15) {
+
+                        if (launch == 17) { delay(120); launch = link.rpc.rpc(16,launchRadio) }
+
+                    }
+
+                    check(launch != 17) { "Pocket Home or another Flipper app holds the radio launcher. Close it before Bluetooth TX." }
+
+                    check(launch == 0) { "Open KAT Radio failed (Flipper status $launch)." }
+
+                    opened = true
+
+                    var loaded = 21 // KAT Radio registers its RPC handler after loading its plugins.
+
+                    repeat(40) {
+
+                        if (loaded == 21) { delay(150); loaded = link.rpc.rpc(48,Wire.str(1,path)) }
+
+                    }
+
+                    check(loaded == 0) { "Load LED button failed (Flipper status $loaded)." }
+
+                    try {
+
+                        command(49, byteArrayOf(), "Press LED button")
+
+                        delay(120)
+
+                    } finally {
+
+                        command(50, byteArrayOf(), "Release LED button")
+
+                    }
+
+                    delay(300)
+
+                } finally {
+
+                    if (opened) runCatching { link.rpc.rpc(47,byteArrayOf()) }
+
+                    if (uploaded) runCatching { link.rpc.rpc(12,Wire.str(1,path)) }
+
+                    link.close()
+
+                }
+
+            }
+
+            Hub.notice.value = "Flipper confirmed the LED button press and release."
+
+        } finally {
+
+            sendingLed = false
+
+            if (resumeRx && selected.value == device && !activity.isDestroyed) { start(activity,device); startGate.complete(Unit) }
+
+        }
+
+    }
+
+
+
+    fun stop() { session?.cancel() }
+
+}
+

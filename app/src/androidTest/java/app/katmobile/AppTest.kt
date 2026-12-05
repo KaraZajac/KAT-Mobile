@@ -34,6 +34,31 @@ class AppTest {
             received.forEach{(at,_)->assertTrue("Timer interval ${at-previous} ms",at-previous in 900..1800);previous=at}
         }finally{timer.cancelAndJoin();events.close()}
     }
+    @Test fun deletingLatestFlipperBurstDuringRxWaitsForAnotherBurst() {
+        compose.onNodeWithContentDescription("Flipper",useUnmergedTree=true).performClick()
+        val older=Capture(protocol="Earlier",source=RadioKind.FLIPPER.label,pulses=listOf(Pulse(true,500),Pulse(false,500)))
+        val latest=older.copy(id="second",protocol="Princeton",frequency=315000000,time=older.time+1000)
+        try {
+            compose.runOnIdle {
+                Hub.status.value=RadioStatus(running=true,radioKind=RadioKind.FLIPPER)
+                Hub.add(older)
+                Hub.add(latest)
+            }
+            compose.onNodeWithTag("flipper-feed").performScrollToNode(hasText("Delete"))
+            compose.onNodeWithText("Delete").performClick()
+            compose.onNodeWithText("Waiting for a new signal…").assertExists()
+            compose.runOnIdle {
+                assertTrue(Hub.status.value.running)
+                assertNull(Hub.lastFlipperBurst.value)
+                assertTrue(Hub.captures.value.any{it.id==older.id})
+                assertFalse(Hub.captures.value.any{it.id==latest.id})
+                Hub.add(latest.copy(id="next"))
+            }
+            compose.onNodeWithText("Princeton").assertExists()
+        } finally {
+            compose.runOnIdle { Hub.status.value=RadioStatus() }
+        }
+    }
     @Test fun monitoringUpdatesAcrossTabsAndIncludesDuplicates(){
         val first=Capture(protocol="Monitor A",pulses=listOf(Pulse(true,400),Pulse(false,800)))
         compose.runOnIdle{Hub.add(first)}
@@ -47,7 +72,7 @@ class AppTest {
         // The latest reception is the entry the repeat joined (a send from it advances that entry; the
         // repeat's own copy is in no list).
         compose.runOnIdle{Hub.add(duplicate);assertEquals(2,Hub.captures.value.size);assertEquals(2,Hub.captures.value.last().repeats);assertEquals(Hub.captures.value.last().id,Hub.latestReception.value?.id);assertEquals(duplicate.time,Hub.latestReception.value?.time);assertEquals(second.pulses,Hub.captures.value.last().pulses)}
-        compose.onNodeWithText("Receive",useUnmergedTree=true).performClick()
+        compose.onNodeWithText("HackRF",useUnmergedTree=true).performClick()
         compose.onNodeWithTag("receiver-feed").performScrollToNode(hasTestTag("latest-reception"))
         compose.onNodeWithTag("latest-reception").assertIsDisplayed()
         compose.onNodeWithText("Details",useUnmergedTree=true).performClick()
@@ -79,7 +104,7 @@ class AppTest {
     }
     @Test fun noUsbDeviceCannotBecomeFakeLiveReception(){
         compose.onNodeWithText("Start RX").performClick()
-        compose.onNodeWithText("No HackRF, RTL-SDR or Flipper Zero found.",substring=true).assertExists()
+        compose.onNodeWithText("No HackRF or RTL-SDR found.",substring=true).assertExists()
         assertFalse(Hub.status.value.running)
         compose.onNodeWithText("OK").performClick()
     }
@@ -282,7 +307,7 @@ class AppTest {
         compose.onNodeWithContentDescription("Settings",useUnmergedTree=true).performClick()
         compose.onNodeWithTag("settings-list").performScrollToNode(hasTestTag("flipper-settings"))
         compose.onNodeWithTag("flipper-settings").assertIsDisplayed()
-        compose.onNodeWithText("External CC1101 module, if fitted").assertExists()
+        compose.onNodeWithText("Prefer external CC1101 over USB").assertExists()
         compose.onNodeWithText("Probe the Flipper").assertExists()
     }
     @Test fun nativeCoreRecognizesUnsignedCu8IqForRtlSdr(){
