@@ -2,7 +2,7 @@
 
 All notable changes to KAT Mobile are documented here.
 
-## [1.40.0] - Unreleased
+## [1.40.0] - 2026-12-05
 
 - Inspect the last 30 seconds of Bluetooth receiver readings while RX continues. Select a reading to recall its tuned channel or open an associated capture. Resize the plot using its corner handle.
 - Compare ten-second INT and EXT windows on a common dBm scale. Receiver gaps stay visible. The Bluetooth connection reports its own signal strength separately.
