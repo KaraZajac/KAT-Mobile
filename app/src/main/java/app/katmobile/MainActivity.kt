@@ -1021,6 +1021,7 @@ internal fun captureChannel(c:Capture):String{
     val devices=remember { adapter?.bondedDevices.orEmpty().filter{it.name.orEmpty().contains("Flipper",true)}.sortedBy{it.name} }
     var picked by remember { mutableStateOf<android.bluetooth.BluetoothDevice?>(null) }
     val prefs=remember { activity.getSharedPreferences("flipper_connections",0) }
+    var otherFirmware by remember(picked) { mutableStateOf(false) }
     val close={PocketBle.devicePicker.value=false}
     AlertDialog(onDismissRequest=close,icon={Icon(Icons.Outlined.Bluetooth,null,tint=Cyan)},
         title={Text(picked?.name ?: "Flipper devices")},text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(6.dp)){
@@ -1033,7 +1034,11 @@ internal fun captureChannel(c:Capture):String{
             }else{
                 Text("Open KAT Pocket Remote on the Flipper to connect.",color=Dim)
                 Button(onClick={PocketBle.connect(activity,device,true)},modifier=Modifier.fillMaxWidth()){Text("Connect Remote")}
-                OutlinedButton(onClick={PocketBle.connect(activity,device,false)},modifier=Modifier.fillMaxWidth()){Text("Pocket 0.5 firmware")}
+                TextButton(onClick={otherFirmware=!otherFirmware}){Text(if(otherFirmware) "Hide firmware options" else "Other firmware options")}
+                if(otherFirmware){
+                    Text("For a Flipper running the full KAT Pocket 0.5 firmware. If KAT Pocket Remote is open, use Connect Remote above.",color=Dim)
+                    OutlinedButton(onClick={PocketBle.connect(activity,device,false)},modifier=Modifier.fillMaxWidth()){Text("Connect to Pocket firmware")}
+                }
                 if(device.address in prefs.getStringSet("saved",emptySet()).orEmpty())TextButton(onClick={PocketBle.forget(activity,device);picked=null}){Text("Forget saved connection")}
             }
         }},dismissButton={TextButton(onClick=close){Text("Close")}},confirmButton={if(picked==null)TextButton(onClick={close();activity.startActivity(Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS))}){Text("Pair device")}else TextButton(onClick={picked=null}){Text("Back")}})
