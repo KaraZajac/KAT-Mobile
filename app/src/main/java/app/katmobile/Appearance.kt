@@ -32,7 +32,7 @@ import kotlin.math.roundToInt
 internal data class Appearance(
     val theme:String="Original", val background:String="070D10", val surface:String="101C23",
     val accent:String="60EBA9", val known:String="60EBA9", val unknown:String="FFA877",
-    val signalsLayout:String="Follow Receive", val layout:String="Auto", val groups:Boolean=true, val home:Int=6, val signals:Int=50, val height:Int=150, val flipperHeight:Int=120, val usbPlotCeiling:Int=0, val pulseRangeDb:Int=60, val waterfall:Int=64,
+    val signalsLayout:String="Follow Receive", val layout:String="Auto", val groups:Boolean=true, val home:Int=6, val signals:Int=50, val height:Int=150, val flipperHeight:Int=120, val reviewHeight:Int=100, val usbPlotCeiling:Int=0, val pulseRangeDb:Int=60, val waterfall:Int=64,
     val favorites:List<Station> = emptyList(),val step:Int=10,val palette:String="Ocean",val muted:Boolean=false,
     val shortcuts:List<String> = listOf("Mute","Tune","Favorites"),val sound:Boolean=false, val vibration:Boolean=false, val unique:Boolean=true, val auto:Boolean=false
 )

@@ -63,7 +63,7 @@ internal object PocketBle {
 
     fun validRx(hz:Long)=hz in 281000000L..361000000L || hz in 378000000L..481000000L || hz in 749000000L..962000000L
 
-    fun tune(hz:Long){ pendingHz.set(hz) }
+    fun tune(hz:Long){ BleHistory.tuning.value="Tuning…"; pendingHz.set(hz) }
 
     @Volatile private var remoteLink: BleLink? = null
 
@@ -103,61 +103,27 @@ internal object PocketBle {
 
         }
 
-        val devices = adapter.bondedDevices.filter { it.name.orEmpty().contains("Flipper", true) }
-
-        val prefs = activity.getSharedPreferences("flipper_connections", 0)
-
-        val saved = prefs.getStringSet("saved", emptySet()).orEmpty()
-
-        val entries = devices.sortedByDescending { it.address in saved }
-
-        AlertDialog.Builder(activity).setTitle("Find Flipper")
-
-            .setItems(entries.map { (if (it.address in saved) "Reconnect · " else "") + it.name }.toTypedArray()) { _, index ->
-
-                val device = entries[index]
-
-                val dialog = AlertDialog.Builder(activity).setTitle(device.name)
-
-                    .setMessage("Open KAT Pocket Remote on the Flipper, then connect. For Pocket 0.5 firmware, choose Pocket 0.5.")
-
-                fun connect(isRemote: Boolean) {
-
-                    standalone = isRemote
-
-                    selected.value = device
-
-                    prefs.edit().putStringSet("saved", saved + device.address).apply()
-
-                    start(activity,device)
-
-                }
-
-                dialog.setPositiveButton("Connect Remote") { _, _ -> connect(true) }
-
-                    .setNegativeButton("Pocket 0.5") { _, _ -> connect(false) }
-
-                if (device.address in saved) dialog.setNeutralButton("Forget") { _, _ ->
-
-                    prefs.edit().putStringSet("saved", saved - device.address).apply()
-
-                    if(selected.value == device) selected.value = null
-
-                }
-
-                dialog.show()
-
-            }
-
-            .setPositiveButton("Pair a device") { _, _ ->
-
-                activity.startActivity(android.content.Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS))
-
-            }.setNegativeButton("Cancel", null).show()
-
+        devicePicker.value=true
     }
 
+    val devicePicker=MutableStateFlow(false)
+    val linkDbm=MutableStateFlow<Int?>(null)
 
+    @SuppressLint("MissingPermission")
+    fun connect(activity:ComponentActivity,device:BluetoothDevice,remote:Boolean){
+        val prefs=activity.getSharedPreferences("flipper_connections",0)
+        prefs.edit().putStringSet("saved",prefs.getStringSet("saved",emptySet()).orEmpty()+device.address).apply()
+        standalone=remote
+        selected.value=device
+        devicePicker.value=false
+        start(activity,device)
+    }
+
+    fun forget(activity:ComponentActivity,device:BluetoothDevice){
+        val prefs=activity.getSharedPreferences("flipper_connections",0)
+        prefs.edit().putStringSet("saved",prefs.getStringSet("saved",emptySet()).orEmpty()-device.address).apply()
+        if(selected.value==device)selected.value=null
+    }
 
     private data class State(val flags: Int, val hz: Long, val count: Long, val config: ByteArray, val history: Int, val file: String)
 
@@ -215,6 +181,7 @@ internal object PocketBle {
 
                 Hub.status.value = RadioStatus(message = "Connecting to Pocket via Bluetooth…")
 
+                link.onSignalStrength=java.util.function.IntConsumer {linkDbm.value=it.takeIf { v -> v in -126..0 }}
                 link.open(device)
 
                 ensureActive()
@@ -224,9 +191,21 @@ internal object PocketBle {
                     fun helloFlags():Int{
                         val flags=link.remoteCommand('H')[5].toInt()
                         Hub.status.value=Hub.status.value.copy(flipperRxRadio=if(flags and 2!=0) "EXT" else "INT")
+                        BleHistory.link.value=if(flags and 1!=0) "Connected · Remote RX active" else "Connected · Remote idle"
                         return flags
                     }
+                    fun confirmed(reply:ByteArray):Long =
+
+                        java.nio.ByteBuffer.wrap(reply).order(java.nio.ByteOrder.LITTLE_ENDIAN).getInt(10).toLong() and 0xffffffffL
+
                     val capabilities=helloFlags()
+                    BleHistory.boundary()
+                    pendingHz.set(0)
+                    val requestedOnConnect=Hub.settings.value.frequency
+                    BleHistory.tuning.value=if(validRx(requestedOnConnect)){
+                        val actual=confirmed(link.remoteTune(requestedOnConnect))
+                        "Confirmed · ${actual} Hz"
+                    } else "Select a supported receive frequency"
                     val supportsRssi=capabilities and 0x80 != 0
                     val supportsUnknown=capabilities and 0x40 != 0
                     val hasPreview=capabilities and 0x20 != 0
@@ -254,22 +233,30 @@ internal object PocketBle {
                     }
                     val rssi=ArrayDeque<Int>(64)
 
-                    awaitReception { helloFlags() }
+                    remoteLink = link
+                    awaitReception {
+                        helloFlags()
+                        val requested=pendingHz.getAndSet(0)
+                        if(requested!=0L){
+                            val actual=confirmed(link.remoteTune(requested))
+                            BleHistory.tuning.value="Confirmed · ${actual} Hz"
+                            Hub.rememberPocketFrequency(requested)
+                        }
+                    }
 
-                    pendingHz.set(0)
-
-                    fun confirmed(reply:ByteArray):Long =
-
-                        java.nio.ByteBuffer.wrap(reply).order(java.nio.ByteOrder.LITTLE_ENDIAN).getInt(10).toLong() and 0xffffffffL
-
-                    val initialHz=Hub.settings.value.frequency
+                    val initialHz=pendingHz.getAndSet(0).takeIf{it!=0L} ?: Hub.settings.value.frequency
 
                     require(validRx(initialHz)) { "Choose a CC1101 receive frequency before starting." }
 
+                    var channelRequest=initialHz
                     var frequency=confirmed(link.remoteTune(initialHz))
+                    Hub.rememberPocketFrequency(initialHz)
+                    BleHistory.tuning.value="Confirmed · ${frequency} Hz"
 
                     if(hasPreview) link.configurePreview(if(ledPreview || Hub.settings.value.flipperShowUnknown) triggerThreshold else 0,ledPreview)
-                    val baseline = frameCount(link.remoteCommand('R'))
+                    val startReply=link.remoteCommand('R')
+                    check(startReply[5].toInt() and 1!=0){"The remote did not enter RX"}
+                    val baseline = frameCount(startReply)
                     Hub.lastFlipperBurst.value=null
 
                     var last = baseline
@@ -291,20 +278,24 @@ internal object PocketBle {
                                 try {
 
                                     val ack=link.remoteTune(requested)
+                                    BleHistory.boundary()
 
                                     savePeak(peaks.finish(),frequency)
                                     frequency=confirmed(ack)
+                                    channelRequest=requested
 
                                     last=frameCount(ack)
                                     rssi.clear()
 
 
+                                    BleHistory.tuning.value="Confirmed · ${frequency} Hz"
                                     Hub.rememberPocketFrequency(requested)
 
-                                } catch(e:IllegalArgumentException){Hub.notice.value=e.message.orEmpty()}
+                                } catch(e:IllegalArgumentException){BleHistory.tuning.value="Tune failed · still ${frequency} Hz";Hub.notice.value=e.message.orEmpty()}
 
                             }
 
+                            val previousBurst=Hub.lastFlipperBurst.value
                             val report = link.remoteCommand(if(supportsUnknown) 'U' else if(supportsRssi) 'M' else 'P')
                             if(supportsRssi && report.size>=111 && report[5].toInt() and 1 != 0) {
                                 if(rssi.size==64) rssi.removeFirst()
@@ -368,7 +359,12 @@ internal object PocketBle {
 
                             }
 
-                            Hub.status.value=RadioStatus(running=true,device=device.name,radioKind=RadioKind.FLIPPER,
+                            BleHistory.link.value=if(flags and 1!=0) "Connected · Remote RX active" else "Connected · Remote idle"
+                            if(supportsRssi && flags and 1!=0 && report.size>=111){
+                                val frame=Hub.lastFlipperBurst.value.takeIf{it!==previousBurst}?.capture?.takeIf{it.pulses.isNotEmpty() || !it.edgePreview?.ledUs.isNullOrEmpty()}
+                                BleHistory.append(report[110].toInt(),frequency,antenna,frame,channelRequest)
+                            }
+                            Hub.status.value=RadioStatus(running=flags and 1!=0,device=device.name,radioKind=RadioKind.FLIPPER,
 
                                 frequency=frequency,flipperRxRadio=antenna,rssiHistory=rssi.toList(),bytes=pulseBytes,message="KAT Pocket Remote · $antenna$screen · ${(count-baseline) and 0xffffffffL} LED frames")
 
@@ -539,7 +535,10 @@ internal object PocketBle {
 
                 if (remote) runCatching { link.rpc.call(if (sendingLed) 32 else 18,byteArrayOf()) }
 
+                remoteLink = null
                 link.close()
+                linkDbm.value=null
+                BleHistory.link.value="Disconnected";BleHistory.boundary();BleHistory.tuning.value=""
 
                 Hub.status.value = RadioStatus()
 

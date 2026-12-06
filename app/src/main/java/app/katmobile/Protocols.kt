@@ -13,6 +13,9 @@ class ProtocolRecognizer {
     private fun close(value:Int,target:Double,tolerance:Double=.25)=abs(value-target)<=target*tolerance
     fun identify(pulses:List<Pulse>,modulation:String,frequency:Long=433_920_000,receiverPath:Boolean=false):Recognition? {
         NativeDecoder.identify(pulses,frequency,modulation,receiverPath)?.let{return it}
+        return identifyTiming(pulses,modulation)
+    }
+    fun identifyTiming(pulses:List<Pulse>,modulation:String):Recognition? {
         if(modulation!="AM")return null
         val frames=mutableListOf<List<Pulse>>();var frame=mutableListOf<Pulse>()
         for(p in pulses){
