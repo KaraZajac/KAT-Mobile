@@ -14,7 +14,7 @@ import java.nio.ByteOrder
 data class EdgePreview(val before:Int,val bins:List<Int>,val threshold:Int,val peak:Int,val ledUs:List<Int>? = null,val ledEndOffsetMs:Int=0) {
     companion object {
         internal fun ledDurations(reply:ByteArray):List<Int> {
-            require(reply.size==110 && reply[3]=='B'.code.toByte() && reply[4]==0.toByte()){"Incomplete LED snapshot"}
+            require(reply.size==110 && (reply[3]=='B'.code.toByte() || reply[3]=='K'.code.toByte()) && reply[4]==0.toByte()){"Incomplete LED snapshot"}
             val data=ByteBuffer.wrap(reply).order(ByteOrder.LITTLE_ENDIAN)
             return List(50){i->data.getShort(10+2*i).toInt() and 65535}.also{values->
                 require(values.all{it in 1..30000}){"Invalid LED pulse timing"}

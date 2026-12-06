@@ -1,5 +1,9 @@
 package app.katmobile
 
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.material3.TextButton
+import kotlin.math.roundToInt
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.Text
@@ -78,19 +82,29 @@ internal fun pulseSpectrum(pulses: List<Pulse>): List<Float> {
     Text("Pulse envelope · relative level · updates with each capture",fontSize=11.sp,color=Dim)
 }
 
-@Composable internal fun LiveRadioLevel(samples: List<Int>) {
+@Composable internal fun LiveRadioLevel(samples: List<Int>, markerIndex:Int?=null, onPick:((Int)->Unit)?=null) {
     val ink=Green
     val grid=Dim.copy(alpha=.25f)
     val peak=samples.maxOrNull() ?: return
     val markerColor=Cyan
+    val pick by rememberUpdatedState(onPick)
     FlipperPlot("RF level") { plot ->
-        Canvas(plot.padding(vertical=5.dp)) {
+        Canvas(plot.padding(vertical=5.dp).then(if(onPick==null) Modifier else Modifier.pointerInput(samples.size) {
+            detectTapGestures { pos ->
+                val index=(pos.x/size.width*63).roundToInt()-(64-samples.size)
+                if(index in samples.indices) pick?.invoke(index)
+            }
+        })) {
             fun y(dbm:Int)=size.height*(1f-(dbm+110).coerceIn(0,80)/80f)
             for(level in -110..-30 step 20) drawLine(grid,Offset(0f,y(level)),Offset(size.width,y(level)))
             val path=Path()
             samples.forEachIndexed { index,level ->
                 val x=size.width*(64-samples.size+index)/63f
                 if(index==0) path.moveTo(x,y(level)) else path.lineTo(x,y(level))
+            }
+            markerIndex?.takeIf { it in samples.indices }?.let {
+                val x=size.width*(64-samples.size+it)/63f
+                drawLine(markerColor,Offset(x,0f),Offset(x,size.height),2.dp.toPx())
             }
             val peakIndex=samples.indexOfLast { it==peak }
             val marker=Offset(size.width*(64-samples.size+peakIndex)/63f,y(peak))
@@ -168,4 +182,57 @@ internal fun pulseSpectrum(pulses: List<Pulse>): List<Float> {
         drawPath(path,ink,style=Stroke(2.dp.toPx()))
     }
     if(peak.clipped) Text("Trace shows the first 256 readings. Peak and duration cover the full observation.",color=Dim,fontSize=11.sp)
+}
+
+/** Two fixed channels across time; each cell covers the same polling interval. */
+@Composable internal fun DualActivityStrip(samples: List<Pair<Int,Int>>, extAm: Boolean) {
+    val am=Green
+    val fm=Cyan
+    Canvas(Modifier.fillMaxWidth().height(28.dp)) {
+        val column=size.width/64f
+        val height=size.height/2
+        samples.forEachIndexed { index, (internal,external) ->
+            val x=(64-samples.size+index)*column
+            fun intensity(dbm:Int)=((dbm+110)/80f).coerceIn(.08f,1f)
+            drawRect(am.copy(alpha=intensity(if(extAm) external else internal)),Offset(x,0f),
+                androidx.compose.ui.geometry.Size(column,height-1f))
+            drawRect(fm.copy(alpha=intensity(if(extAm) internal else external)),Offset(x,height),
+                androidx.compose.ui.geometry.Size(column,height-1f))
+        }
+    }
+}
+
+@Composable internal fun DualReview(trace:DualTrace,extAm:Boolean,hz:Long) {
+    var frozen by remember(extAm) { mutableStateOf<DualWindow?>(null) }
+    var saving by remember(extAm) { mutableStateOf<DualEvent?>(null) }
+    saving?.let { SaveDualEvent(it){ saving=null } }
+    val points=frozen?.points ?: trace.live
+    val index=frozen?.marker
+    val pick:(Int)->Unit={ i -> if(i in points.indices) frozen=(frozen ?: DualWindow(points,i)).copy(marker=i) }
+    DualActivityStrip(points.map { it.am to it.fm },false)
+    Row {
+        TextButton(enabled=trace.last!=null,onClick={ frozen=trace.last }) { Text("Last peak") }
+        TextButton(enabled=frozen!=null,onClick={ frozen=null }) { Text("Return to live") }
+    }
+    Text(if(frozen==null) "Live · tap a trace to inspect" else "Held · reception continues",color=Dim,fontSize=12.sp)
+    Row {
+        TextButton(enabled=trace.named!=null,onClick={frozen=trace.named}){Text("Princeton frame")}
+        TextButton(enabled=points.isNotEmpty(),onClick={
+            val w=frozen ?: trace.named ?: trace.last ?: DualWindow(points,points.lastIndex)
+            saving=DualEvent(if(w.frame!=null)"Princeton" else "Dual peak",hz,extAm,w)
+        }){Text("Save event")}
+        TextButton(onClick={PocketBle.swapDual.set(true)}){Text("Swap radios")}
+    }
+    frozen?.let { DualEventChart(it,pick) }
+    points.getOrNull(index ?: -1)?.let { p ->
+        val stamp=java.text.SimpleDateFormat("HH:mm:ss.SSS",Locale.getDefault()).format(java.util.Date(p.timeMs))
+        fun delta(value:Int,floor:Int?)=floor?.let { " (%+d dB)".format(value-it) } ?: ""
+        Text("Phone time  "+stamp,fontFamily=MeterFont,color=Dim)
+        Text("AM  ${p.am} dBm${delta(p.am,p.amFloor)}   ·   FM  ${p.fm} dBm${delta(p.fm,p.fmFloor)}",fontFamily=MeterFont,color=Cyan)
+        Text("Change from recent median · paired interval peaks",color=Dim,fontSize=11.sp)
+    }
+    Text(if(extAm) "AM / OOK · EXT" else "AM / OOK · INT",color=Green)
+    LiveRadioLevel(points.map { it.am },index,pick)
+    Text(if(extAm) "FM / 2-FSK · INT" else "FM / 2-FSK · EXT",color=Cyan)
+    LiveRadioLevel(points.map { it.fm },index,pick)
 }

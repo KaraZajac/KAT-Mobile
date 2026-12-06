@@ -1,4 +1,4 @@
-# KAT Pocket Remote 0.8 for Flipper Zero
+# KAT Pocket Remote 0.11 for Flipper Zero
 
 Use the companion when connecting KAT Mobile to a Flipper over Bluetooth. USB OTG reception uses the firmware console directly.
 
@@ -9,7 +9,9 @@ Use the companion when connecting KAT Mobile to a Flipper over Bluetooth. USB OT
 
 Both files have the same installed name. Pick the row for the firmware already running on your Flipper. Copy that one file to the SD card under **apps/Sub-GHz/**. Open **Apps → Sub-GHz → KAT Pocket Remote**, enable Bluetooth, then open **Flipper → Bluetooth → Find Flipper** in KAT Mobile. For a cable session, exit the companion before starting USB RX.
 
-These two builds were used in Princeton LED bench tests. Some companion paths are specific to the bench remote. Support for arbitrary transmitters or other firmware versions has not been verified.
+For simultaneous monitoring, connect an external CC1101 before opening Remote. Connect over Bluetooth, choose which receiver uses AM/OOK or FM/2-FSK, then start RX. Both radios listen on the selected frequency. The paired traces and two-row history show peak RSSI for each interval. A peak on both radios does not identify the modulation. The AM receiver also delivers measured Princeton-style LED pulse frames. KAT Mobile checks their timing while both level plots continue. Swap radios restarts both receivers on the same frequency and begins a fresh trace. Save an event before switching to keep it for comparison.
+
+Earlier builds were used in Princeton LED bench tests. Some companion paths are specific to the bench remote. Support for arbitrary transmitters or other firmware versions has not been verified.
 
 ## Building from source
 

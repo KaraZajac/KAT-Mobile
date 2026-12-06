@@ -46,7 +46,7 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.*
 
-private fun frequency(hz:Long)="%.3f MHz".format(Locale.US,hz/1e6)
+internal fun frequency(hz:Long)="%.3f MHz".format(Locale.US,hz/1e6)
 private fun time(ms:Long)=SimpleDateFormat("HH:mm:ss",Locale.getDefault()).format(Date(ms))
 private fun dateTime(ms:Long)=SimpleDateFormat("dd.MM.yyyy. · HH:mm:ss",Locale.getDefault()).format(Date(ms))
 private fun shortDateTime(ms:Long)=SimpleDateFormat("dd.MM. · HH:mm",Locale.getDefault()).format(Date(ms))
@@ -381,7 +381,12 @@ class MainActivity:ComponentActivity(){
     var peakHold by rememberSaveable{mutableStateOf(false)}
     val lastKnown by Hub.lastRecognized.collectAsStateWithLifecycle()
     val pocketTuning=tab==5 && bluetooth && pocketChoice!=null && PocketBle.standalone
-    val canTune=!offline&&!status.transmitting&&(!status.running||pocketTuning||(!s.hopping&&status.radioKind!=RadioKind.FLIPPER&&status.recording.isBlank()))
+    var savedDual by remember { mutableStateOf(false) }
+    if(savedDual) SavedDualEvents { savedDual=false }
+    var dualModeMenu by remember { mutableStateOf(false) }
+    val dualMode by PocketBle.dualMode.collectAsStateWithLifecycle()
+    val dualAvailable by PocketBle.dualAvailable.collectAsStateWithLifecycle()
+    val canTune=!(status.running && bluetooth && dualMode!=0) && !offline&&!status.transmitting&&(!status.running||pocketTuning||(!s.hopping&&status.radioKind!=RadioKind.FLIPPER&&status.recording.isBlank()))
     fun tuneTo(hz:Long){
         if(!canTune || hz !in 1_000_000L..6_000_000_000L) return
         if(pocketTuning && !PocketBle.validRx(hz)){
@@ -538,6 +543,18 @@ class MainActivity:ComponentActivity(){
                         Text(if(moduleFound==true) "External CC1101 detected" else "External CC1101 not detected",color=Dim,fontSize=13.sp)
                     }
                     Text(if(connected && bluetooth) status.device.takeUnless { it=="No device" } ?: "Flipper ready" else if(bluetooth) "Open KAT Pocket Remote on your Flipper." else if(usbReady) "Flipper Zero · USB OTG" else "Connect your Flipper using a USB OTG cable.",color=Dim,fontSize=13.sp)
+                    if(bluetooth && connected && PocketBle.standalone) {
+                        if(dualAvailable) {
+                            Text("Receiver mode",color=Dim)
+                            val modes=listOf("Single RX","AM EXT · FM INT","AM INT · FM EXT")
+                            OutlinedButton(enabled=btReady,onClick={dualModeMenu=true}) { Text(modes[dualMode]) }
+                            DropdownMenu(expanded=dualModeMenu,onDismissRequest={dualModeMenu=false}) {
+                                modes.forEachIndexed { index,label ->
+                                    DropdownMenuItem(text={Text(label)},onClick={PocketBle.dualMode.value=index;dualModeMenu=false})
+                                }
+                            }
+                        } else Text("Dual RX requires an external CC1101 and a Dual-capable Remote.",color=Dim,fontSize=12.sp)
+                    }
                     Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                         if(bluetooth) OutlinedButton(onClick={if(pocketActive) PocketBle.stop() else if(pocketChoice!=null && PocketBle.standalone) PocketBle.startSelected(context as androidx.activity.ComponentActivity) else choosePocket()},
                             enabled=(pocketActive || !status.running) && !recording.active && !status.transmitting && !offline){
@@ -547,7 +564,7 @@ class MainActivity:ComponentActivity(){
                             enabled=flipperLive || (connected && !status.running && !status.transmitting && !offline)){
                             Text(if(flipperLive)"Stop RX" else "Start RX")
                         }
-                        OutlinedButton(enabled=flipperLive || recording.active,onClick={
+                        OutlinedButton(enabled=(flipperLive && dualMode==0) || recording.active,onClick={
                             if(recording.active) LedRecording.stop() else LedRecording.start(context)
                         }){Text(if(recording.active)"Stop recording" else "Record")}
                     }
@@ -557,6 +574,7 @@ class MainActivity:ComponentActivity(){
                         FlipperTool("Alerts",Icons.Outlined.VolumeUp,true,Modifier.weight(1f)){showBleAlerts=true}
                         FlipperTool("Reset",Icons.Outlined.RestartAlt,true,Modifier.weight(1f)){resetFlipper=true}
                     }
+                    if(bluetooth) TextButton(onClick={savedDual=true}){Text("Saved Dual events")}
                     if(recording.active || recording.file!=null){
                         var now by remember { mutableLongStateOf(android.os.SystemClock.elapsedRealtime()) }
                         LaunchedEffect(recording.active){while(recording.active){now=android.os.SystemClock.elapsedRealtime();delay(250)}}
@@ -568,13 +586,16 @@ class MainActivity:ComponentActivity(){
                     val tuneEnabled=canTune && !(bluetooth && pocketChoice!=null && !PocketBle.standalone)
                     OutlinedButton(onClick={pickFrequency=true},enabled=tuneEnabled,modifier=Modifier.fillMaxWidth()){
                         Column(Modifier.weight(1f)){Text("TUNED FREQUENCY",fontFamily=MeterFont,fontSize=10.sp);Text(frequency(if(flipperLive) status.frequency else s.frequency),fontFamily=MeterFont,fontSize=23.sp,fontWeight=FontWeight.Bold)}
-                        Text("AM/OOK",fontFamily=MeterFont,fontSize=12.sp);Icon(Icons.Outlined.ExpandMore,"Choose frequency")
+                        Text(if(bluetooth && dualMode!=0) "AM + FM" else "AM/OOK",fontFamily=MeterFont,fontSize=12.sp);Icon(Icons.Outlined.ExpandMore,"Choose frequency")
                     }
                     if(flipperLive) Text(status.message,color=Dim,fontSize=12.sp)
                 } }
                 val source=if(bluetooth) "Pocket BLE live" else RadioKind.FLIPPER.label
 
-                item { Frame(if(bluetooth) "LIVE RF LEVEL" else "USB PULSE ACTIVITY") {
+                if(bluetooth && dualMode!=0) item {
+                    val trace by PocketBle.dualHistory.trace.collectAsStateWithLifecycle()
+                    Frame("DUAL CHANNEL MONITOR") { DualReview(trace,dualMode==1,status.frequency) }
+                } else item { Frame(if(bluetooth) "LIVE RF LEVEL" else "USB PULSE ACTIVITY") {
                     var now by remember { mutableLongStateOf(android.os.SystemClock.elapsedRealtime()) }
                     LaunchedEffect(flipperLive){while(flipperLive){now=android.os.SystemClock.elapsedRealtime();delay(if(bluetooth) 500 else 80)}}
                     val start=if(bluetooth) rxSince else status.usbRxStartedMs
@@ -586,7 +607,7 @@ class MainActivity:ComponentActivity(){
                     }else if(flipperLive && status.rssiHistory.isNotEmpty()) LiveRadioLevel(status.rssiHistory)
                     else Text("Waiting for RF level",color=Dim)
                 } }
-                if(bluetooth) item { Frame("SESSION REVIEW"){SessionReview(tuneTo=if(canTune && PocketBle.standalone) ::tuneTo else null){selected=it}} }
+                if(bluetooth && dualMode==0) item { Frame("SESSION REVIEW"){SessionReview(tuneTo=if(canTune && PocketBle.standalone) ::tuneTo else null){selected=it}} }
                 if(!bluetooth) item { Frame("LIVE PULSE SPECTRUM") {
                     val burst by Hub.lastFlipperBurst.collectAsStateWithLifecycle()
                     val last=burst?.capture?.takeIf{flipperLive && it.source==source}
@@ -833,6 +854,10 @@ internal fun captureChannel(c:Capture):String{
             onClick={uriHandler.openUri("https://github.com/KaraZajac/KAT-Mobile")},
             modifier=Modifier.fillMaxWidth()
         ){Text("Explore KAT Mobile on GitHub ↗")};Text("KAT Mobile RX ${BuildConfig.VERSION_NAME}\nReceive core: KAT ${BuildConfig.KAT_CORE}\nRadios: HackRF (RX + TX) · RTL-SDR R820T/R820T2/R828D (RX only) · Flipper Zero (RX + TX, its command line)\nConnections: Android USB Host or Bluetooth with KAT Pocket Remote.",fontSize=12.sp,color=Dim);Text("${NativeDecoder.protocols.size} native KAT receive decoders, plus Nexus/TFA and Rubicson/Solight sensors. A format match does not confirm a manufacturer; not every physical model has been verified.",fontSize=12.sp,color=Dim);Text("KAT's receive core identifies each signal, and KAT's encoders send Replay, Send next code and the car and gate buttons through the HackRF or a Flipper Zero (a signal's details, Transmit). Key recovery is not part of the app. Imported FOB metadata is preserved.",fontSize=12.sp,color=Dim);Text("Data stays on this device. Sessions use Android Keystore encryption; IQ recordings are stored in app-private storage. No network permission.",fontSize=12.sp,color=Dim);Text("KAT source: BSD-3-Clause, © 2026 .kara. Embedded RTL-SDR control driver adapted from rtl-sdr-rs (MPL-2.0). Original license notices are included in the project and APK.",fontSize=11.sp,color=Dim)}}
+        item{Frame("FLIPPER DUAL RX"){
+            Text("Use the internal CC1101 and an external module together over Bluetooth. KAT Pocket Remote 0.11 listens on one frequency with AM/OOK on one radio and FM/2-FSK on the other.")
+            Text("Tap a trace to inspect both levels. Select Princeton frame to see where a measured LED frame falls on the Flipper timeline. Named Dual events stay on this phone and can be reopened from the Flipper tab.",color=Dim,fontSize=13.sp)
+        }}
         item{Surface(color=androidx.compose.ui.graphics.lerp(Panel,Cyan,.08f),shape=RoundedCornerShape(8.dp),modifier=Modifier.fillMaxWidth().testTag("kara-thanks")){
             Column(Modifier.fillMaxWidth().padding(18.dp),horizontalAlignment=Alignment.CenterHorizontally){
                 Text("Thank you",color=Cyan,fontFamily=FontFamily.Serif,fontStyle=androidx.compose.ui.text.font.FontStyle.Italic,fontSize=21.sp)
@@ -845,6 +870,13 @@ internal fun captureChannel(c:Capture):String{
 
 @Composable private fun WhatsNew(close:()->Unit){
     AlertDialog(onDismissRequest=close,title={Text("What's new · ${BuildConfig.VERSION_NAME}")},text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)){
+        Text("1.40.1 · Dual AM/FM reception",color=Green,fontWeight=FontWeight.Bold)
+        Text("Connect KAT Pocket Remote 0.11 with an external CC1101 attached. Choose AM EXT / FM INT or AM INT / FM EXT. Dual channel monitor shows two activity strips, resizable level plots and 64 paired readings on a shared dBm scale.")
+        Text("Inspect a burst",color=Cyan,fontWeight=FontWeight.Bold)
+        Text("Tap either trace to hold both readings. Last peak keeps a rise of 10 dB or more above the recent median. Princeton frame aligns the 50 measured AM pulse durations with both traces using the Flipper clock. The shaded band marks the frame and the cursor shows the paired interval. Return to live resumes scrolling.")
+        Text("Save and compare events",color=Cyan,fontWeight=FontWeight.Bold)
+        Text("Save event keeps a named window on the phone. Swap radios reverses the receivers at the same frequency and starts a fresh trace. Open Saved Dual events even while disconnected. Compare radios pairs two saved windows at the same frequency with opposite assignments. FM shows received power; LED frame identification uses the AM channel.")
+        Text("Earlier changes · 1.40.0",color=Dim,fontWeight=FontWeight.Bold)
         Text("Flipper display and tuning",color=Green,fontWeight=FontWeight.Bold)
         Text("Resize Session Review from its lower-right corner. Select an RSSI reading to recall the receiver channel. Bluetooth link strength is shown separately. RAW files show pulse timing and available format matches. Reset restores the Flipper display settings.",color=Dim,fontSize=13.sp)
         Text("Bluetooth session review",color=Green,fontWeight=FontWeight.Bold)
