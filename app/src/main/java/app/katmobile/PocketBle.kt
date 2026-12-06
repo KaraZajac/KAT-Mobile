@@ -34,6 +34,11 @@ internal object PocketBle {
 
     val active = MutableStateFlow(false)
 
+    val dualAvailable = MutableStateFlow(false)
+    val dualMode = MutableStateFlow(0)
+    val swapDual = java.util.concurrent.atomic.AtomicBoolean(false)
+    val dualHistory = DualHistory()
+
     val ready = MutableStateFlow(false)
 
     private var startGate = CompletableDeferred<Unit>()
@@ -190,6 +195,7 @@ internal object PocketBle {
 
                     fun helloFlags():Int{
                         val flags=link.remoteCommand('H')[5].toInt()
+                        dualAvailable.value = flags and 10 == 10
                         Hub.status.value=Hub.status.value.copy(flipperRxRadio=if(flags and 2!=0) "EXT" else "INT")
                         BleHistory.link.value=if(flags and 1!=0) "Connected · Remote RX active" else "Connected · Remote idle"
                         return flags
@@ -253,6 +259,61 @@ internal object PocketBle {
                     Hub.rememberPocketFrequency(initialHz)
                     BleHistory.tuning.value="Confirmed · ${frequency} Hz"
 
+                    var mode=dualMode.value
+                    if(mode!=0) {
+                        check(dualAvailable.value) { "Dual RX requires an external CC1101 and a Dual-capable Remote." }
+                        remoteLink=null
+                        dualHistory.clear()
+                        try {
+                            val ack=link.remoteCommand(if(mode==1) 'D' else 'E')
+                            check(ack[5].toInt() and 1 != 0) { "Dual RX did not start." }
+                            Hub.status.value=RadioStatus(running=true,device=device.name,radioKind=RadioKind.FLIPPER,
+                                frequency=frequency,flipperRxRadio="INT + EXT",message="Dual RX · paired channel levels")
+                            Hub.lastFlipperBurst.value=null
+                            val supportsAmFrames=ack[5].toInt() and 8!=0
+                            var lastAmFrame=0L
+                            BleHistory.link.value="Connected · Dual RX"
+                            swapDual.set(false)
+                            while(isActive) {
+                                if(swapDual.getAndSet(false)) {
+                                    link.remoteCommand('S')
+                                    mode=3-mode
+                                    val switched=link.remoteCommand(if(mode==1) 'D' else 'E')
+                                    check(switched[5].toInt() and 1!=0) { "Dual receiver swap failed" }
+                                    lastAmFrame=0
+                                    dualHistory.clear()
+                                    Hub.lastFlipperBurst.value=null
+                                    dualMode.value=mode
+                                }
+                                delay(160)
+                                val report=link.remoteCommand('J')
+                                check(report[6].toInt()==mode) { "Remote mode changed. Reconnect to resume." }
+                                if(report[10].toInt()!=0 || report[11].toInt()!=0) {
+                                    val pair=report[7].toInt() to report[8].toInt()
+                                    val data=java.nio.ByteBuffer.wrap(report).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                                    val timed=report[9].toInt()==1
+                                    dualHistory.append(System.currentTimeMillis(),if(mode==1) pair.second else pair.first,if(mode==1) pair.first else pair.second,if(timed) data.getInt(16).toLong() and 0xffffffffL else null)
+                                    val seq=java.nio.ByteBuffer.wrap(report).order(java.nio.ByteOrder.LITTLE_ENDIAN).getInt(12).toLong() and 0xffffffffL
+                                    if(supportsAmFrames && seq!=lastAmFrame) {
+                                        val snapshot=link.remoteCommand('K')
+                                        val durations=EdgePreview.ledDurations(snapshot)
+                                        lastAmFrame=frameCount(snapshot)
+                                        val antenna=if(mode==1) "EXT" else "INT"
+                                        val peak=if(mode==1) pair.second else pair.first
+                                        val frame=Capture(frequency=frequency,source="Pocket BLE live",
+                                            recentPeakDbm=peak,edgePreview=EdgePreview(0,emptyList(),triggerThreshold,peak,durations))
+                                            .identifyPrincetonPreview()
+                                        if(frame.protocol=="Princeton") {
+                                            if(timed && seq==lastAmFrame) dualHistory.attach(DualFrame(data.getInt(20).toLong() and 0xffffffffL,durations))
+                                            Hub.add(frame.copy(edgePreview=null,pulses=durations.mapIndexed { i,us -> Pulse(i%2==0,us) },
+                                                recognition="Dual RX · AM $antenna · measured Princeton PWM"))
+                                        }
+                                    }
+                                }
+                            }
+                        } finally { runCatching { link.remoteCommand('X') } }
+                        return@launch
+                    }
                     if(hasPreview) link.configurePreview(if(ledPreview || Hub.settings.value.flipperShowUnknown) triggerThreshold else 0,ledPreview)
                     val startReply=link.remoteCommand('R')
                     check(startReply[5].toInt() and 1!=0){"The remote did not enter RX"}
@@ -537,6 +598,9 @@ internal object PocketBle {
 
                 remoteLink = null
                 link.close()
+                dualAvailable.value=false
+                dualMode.value=0
+                dualHistory.clear()
                 linkDbm.value=null
                 BleHistory.link.value="Disconnected";BleHistory.boundary();BleHistory.tuning.value=""
 
@@ -567,6 +631,7 @@ internal object PocketBle {
 
     suspend fun sendLed(activity: ComponentActivity,capture:Capture) {
 
+        check(dualMode.value==0) { "Stop Dual RX first." }
         check(!sendingLed) { "An LED command is already in progress." }
 
         check(!Hub.offlineBusy.value) { "Stop IQ analysis first." }

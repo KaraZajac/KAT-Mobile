@@ -9,6 +9,6 @@ App(
     fap_icon="images/kat_10px.png",
     fap_icon_assets="images",
     fap_author="CooKie",
-    fap_version="0.8",
+    fap_version="0.11",
     fap_description="KAT Mobile companion for Princeton-family LED reception",
 )

@@ -87,15 +87,20 @@ public final class BleLink implements RpcPipe.Transport {
         synchronized(commandLock) { exchangeRemoteCommand('L',frame); }
     }
     private byte[] exchangeRemoteCommand(char op,byte[] payload)throws Exception {
-        if("HUMP".indexOf(op)>=0)sampleStrength();
+        if("HUMPJ".indexOf(op)>=0)sampleStrength();
         remoteReplies.clear();
         // Read-only polls already receive an application-level acknowledgement.
         write(Wire.cat(new byte[]{'K','P','1',(byte)op},payload), "HUMPWB".indexOf(op)>=0);
-        byte[] reply=remoteReplies.poll(3,TimeUnit.SECONDS);
+        byte[] reply=remoteReplies.poll(op=='J' ? 1500 : 3000,TimeUnit.MILLISECONDS);
+        if(op=='J' && reply==null) {
+            // This read is idempotent for radio state. Retry before the Remote idle watchdog.
+            write(new byte[]{'K','P','1','J'},false);
+            reply=remoteReplies.poll(1500,TimeUnit.MILLISECONDS);
+        }
         if(reply==null || reply.length!=(op=='U' ? 115 : op=='M' ? 111 : 110) || reply[3]!=op)
             throw new IllegalStateException("No response from KAT Pocket Remote. Open it on the Flipper.");
         if(reply[4]==3) throw new IllegalArgumentException("Frequency outside the radio receive range.");
-        if(reply[4]!=0) throw new IllegalStateException("LED command declined by the Flipper.");
+        if(reply[4]!=0) throw new IllegalStateException(reply[4]==4 ? "External CC1101 unavailable." : "Remote command "+op+" declined ("+reply[4]+").");
         return reply;
     }
     private void flow(byte[] b){if(b==null||b.length<4)return;int value=ByteBuffer.wrap(b).getInt();synchronized(creditLock){credit=Math.max(0,Math.min(16384,value));creditLock.notifyAll();}}

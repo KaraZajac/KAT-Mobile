@@ -2,6 +2,14 @@
 
 All notable changes to KAT Mobile are documented here.
 
+## [1.40.1] - Unreleased
+
+- Dual Bluetooth RX with KAT Pocket Remote 0.11 uses internal and external CC1101 receivers on one frequency. Select either AM/OOK assignment and monitor the other receiver in FM/2-FSK.
+- A two-row activity strip and resizable RSSI plots keep 64 paired intervals. Inspect both levels with one cursor, hold the last peak above background, and return to live reception.
+- Princeton LED frames from either AM receiver appear in Latest received signal. The event view places the measured frame on the shared Flipper time axis.
+- Name and save an event with receiver roles, frequency, samples, cursor and available AM frame timings. Reopen it offline, swap radios for another run, and compare matching events.
+- Added Dual RX guidance to About and What's new. Matching Doctor 006 and Unleashed 095 companion binaries, sources and checksums are included.
+
 ## [1.40.0] - 2026-12-05
 
 - Inspect the last 30 seconds of Bluetooth receiver readings while RX continues. Select a reading to recall its tuned channel or open an associated capture. Resize the plot using its corner handle.
