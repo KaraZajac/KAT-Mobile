@@ -1003,7 +1003,8 @@ internal fun captureChannel(c:Capture):String{
     var selected by rememberSaveable{mutableStateOf<String?>(null)};var busy by remember{mutableStateOf(false)}
     val offline by Hub.offlineBusy.collectAsStateWithLifecycle()
     var imported by rememberSaveable{mutableStateOf<String?>(null)}
-    val importedReport=remember(imported,offline){imported?.let{AnalysisHistory.read(context,android.net.Uri.parse(it))}}
+    val historyRevision by AnalysisHistory.revision.collectAsStateWithLifecycle()
+    val importedReport=remember(imported,historyRevision){imported?.let{AnalysisHistory.read(context,android.net.Uri.parse(it))}}
     var pendingDelete by rememberSaveable{mutableStateOf<String?>(null)}
     pendingDelete?.let{path->
         val target=File(path)
@@ -1027,7 +1028,7 @@ internal fun captureChannel(c:Capture):String{
         if(importedReport!=null)item{OutlinedButton(onClick={reportKey=imported}){Text("View analysis · "+importedReport.name)}}
         if(files.isEmpty())item{EmptyState("No IQ recordings","Enable recording during USB reception.")}
         items(files,key={it.path}){file->val fileUri=android.net.Uri.fromFile(file)
-            val saved=remember(file.path,offline,refresh){AnalysisHistory.read(context,fileUri)}
+            val saved=remember(file.path,historyRevision,refresh){AnalysisHistory.read(context,fileUri)}
             Frame(file.name,Modifier.testTag("archive-file-"+file.name)){Text(size(file.length()),color=Dim)
             if(saved!=null)OutlinedButton(onClick={reportKey=fileUri.toString()}){Text("View analysis")}
             Row{TextButton(onClick={runCatching{Hub.analyze(context,android.net.Uri.fromFile(file))}.onFailure{Hub.notice.value=it.message.orEmpty()}},enabled=!status.running&&!offline&&file.name!=status.recording){Text("Analyze")};TextButton(onClick={selected=file.path;export.launch(file.name)},enabled=!busy&&file.name!=status.recording){Text("Export")};TextButton(onClick={pendingDelete=file.path},enabled=!offline&&!busy&&file.name!=status.recording){Text("Delete",color=MaterialTheme.colorScheme.error)}}}}
