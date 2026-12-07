@@ -2,6 +2,13 @@
 
 All notable changes to KAT Mobile are documented here.
 
+## [1.40.2] - 2026-12-07
+
+- Long Range Remote RX relays live reception to the phone over your own MQTT broker. Test the broker, then pair over Bluetooth to set the receiver frequency and the Wi-Fi network for the ESP-AT module. Once the uplink is verified, follow the receiver from the Long RX tab over cellular or Wi-Fi.
+- Watch receiver status and signal strength live, with an offline SD journal the Flipper keeps while the phone is away. Open a saved event to inspect its reception trace and, when available, the measured HIGH and LOW pulse durations.
+- This build adds the INTERNET permission. Enabling Long Range Remote RX connects the phone to your MQTT broker over TLS (server certificate verified) for receiver status and reception history; the broker is yours and KAT Mobile contacts no other network. Every other feature stays offline, Wi-Fi credentials are sealed with the Android Keystore, and Long RX is isolated from the Bluetooth and USB Flipper modes.
+- Matching Doctor 006 and Unleashed 095 companion binaries (KAT Pocket Remote 0.12), sources and checksums are included, along with the ESP-AT module firmware and setup documentation.
+
 ## [1.40.1] - 2026-12-06
 
 - Dual Bluetooth RX with KAT Pocket Remote 0.11 uses internal and external CC1101 receivers on one frequency. Select either AM/OOK assignment and monitor the other receiver in FM/2-FSK.

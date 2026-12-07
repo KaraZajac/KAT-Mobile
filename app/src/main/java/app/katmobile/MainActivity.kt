@@ -887,7 +887,7 @@ internal fun captureChannel(c:Capture):String{
 
 @Composable private fun WhatsNew(close:()->Unit){
     AlertDialog(onDismissRequest=close,title={Text("What's new · ${BuildConfig.VERSION_NAME}")},text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)){
-        Text("1.40.2-longRX · Long Range Remote RX",color=Green,fontWeight=FontWeight.Bold)
+        Text("1.40.2 · Long Range Remote RX",color=Green,fontWeight=FontWeight.Bold)
         Text("Test your MQTT broker, then connect over Bluetooth to set the receiver frequency and choose a Wi-Fi network for the ESP-AT module. Once the uplink is verified, follow the receiver from the Long RX tab over cellular or Wi-Fi.")
         Text("Live reception and SD history",color=Cyan,fontWeight=FontWeight.Bold)
         Text("Watch receiver status and signal strength live. The Flipper keeps a local journal while the phone is away. Open a saved event to inspect its reception trace and, when available, the measured HIGH and LOW pulse durations.")
