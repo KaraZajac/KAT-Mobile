@@ -2,7 +2,7 @@
 
 All notable changes to KAT Mobile are documented here.
 
-## [1.40.1] - Unreleased
+## [1.40.1] - 2026-12-06
 
 - Dual Bluetooth RX with KAT Pocket Remote 0.11 uses internal and external CC1101 receivers on one frequency. Select either AM/OOK assignment and monitor the other receiver in FM/2-FSK.
 - A two-row activity strip and resizable RSSI plots keep 64 paired intervals. Inspect both levels with one cursor, hold the last peak above background, and return to live reception.
