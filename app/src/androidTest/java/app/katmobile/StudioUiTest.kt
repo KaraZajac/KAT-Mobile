@@ -41,14 +41,19 @@ class StudioUiTest {
         val prior=Hub.settings.value
         val p=Capture(protocol="Princeton",pulses=listOf(Pulse(true,479),Pulse(false,1450)),source="LED fixture")
         try{
-            Hub.configure(prior.copy(maxCaptures=10,ignoreDuplicates=false))
+            Hub.restore(Saved(prior.copy(maxCaptures=10,ignoreDuplicates=false)))
             Hub.add(p)
             repeat(16){n->Hub.add(Capture(protocol="Unknown",pulses=listOf(Pulse(true,800+n*50))))}
             assertFalse(Hub.captures.value.any{it.id==p.id})
             compose.onNodeWithContentDescription("Signals",useUnmergedTree=true).performClick()
             compose.onNodeWithTag("protocol-group-Princeton").performClick()
-            compose.onAllNodesWithTag("capture-row").onFirst().performClick()
-            compose.onNodeWithText("Export sub",ignoreCase=true).assertExists()
+            val row=hasTestTag("capture-row") and hasText("Princeton")
+            compose.waitUntil(15000){compose.onAllNodes(row).fetchSemanticsNodes().size==1}
+            compose.onNode(row).performClick()
+            // ArchivedRecord loads the encrypted waveform on Dispatchers.IO after opening the dialog.
+            val export=hasText("Export SUB") and hasClickAction() and hasAnyAncestor(isDialog())
+            compose.waitUntil(15000){compose.onAllNodes(export).fetchSemanticsNodes().isNotEmpty()}
+            compose.onNode(export).assertIsDisplayed().assertIsEnabled()
             compose.onNodeWithText("Close").performClick()
             SignalLibrary(ctx).use{store->
                 val saved=store.get(p.id)!!

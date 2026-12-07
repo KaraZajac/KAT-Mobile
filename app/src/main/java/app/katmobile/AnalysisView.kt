@@ -1,5 +1,8 @@
 package app.katmobile
 
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import android.content.Context
 import android.net.Uri
 import androidx.compose.foundation.*
@@ -18,10 +21,17 @@ import java.util.Locale
 internal data class SignalMeasurement(val frequency:Long,val modulation:String,val pulses:Int,val duration:Long)
 internal data class AnalysisResult(val name:String,val bytes:Long,val rate:Int,val frequency:Long,val counts:Map<String,Int>,val measurements:Map<String,SignalMeasurement>?=null,val collection:String?=null,val timed:Boolean=false)
 internal object AnalysisHistory {
+    private val changes = MutableStateFlow(0L)
+    val revision = changes.asStateFlow()
+
     private fun store(context:Context)=context.getSharedPreferences("iq-results",Context.MODE_PRIVATE)
-    fun save(context:Context,uri:Uri,result:AnalysisResult){store(context).edit().putString(uri.toString(),StateFormat.gson.toJson(result)).commit().also{check(it){"Could not save analysis index"}}}
+    fun save(context: Context, uri: Uri, result: AnalysisResult) {
+        val saved = store(context).edit().putString(uri.toString(), StateFormat.gson.toJson(result)).commit()
+        check(saved) { "Could not save analysis index" }
+        changes.update { it + 1 }
+    }
     fun read(context:Context,uri:Uri):AnalysisResult?=runCatching{StateFormat.gson.fromJson(store(context).getString(uri.toString(),null),AnalysisResult::class.java)}.getOrNull()
-    fun remove(context:Context,uri:Uri){read(context,uri)?.collection?.let{Hub.library?.drop(it)};store(context).edit().remove(uri.toString()).apply()}
+    fun remove(context:Context,uri:Uri){read(context,uri)?.collection?.let{Hub.library?.drop(it)};store(context).edit().remove(uri.toString()).apply(); changes.update { it + 1 }}
 }
 @Composable internal fun AnalysisView(result:AnalysisResult,close:()->Unit){
     var expanded by remember(result){mutableStateOf<String?>(null)}
