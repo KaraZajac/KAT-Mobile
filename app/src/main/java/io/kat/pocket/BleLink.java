@@ -86,12 +86,30 @@ public final class BleLink implements RpcPipe.Transport {
         if(frame.length!=100 || mtu<107) throw new IllegalStateException("LED frame needs a larger Bluetooth packet. Reconnect and retry.");
         synchronized(commandLock) { exchangeRemoteCommand('L',frame); }
     }
+    public String cloudCommand(char action,String value)throws Exception {
+        byte[] data=new byte[100];
+        byte[] text=value.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        if(text.length>98) throw new IllegalArgumentException("Setting is too long");
+        data[0]=(byte)action;
+        System.arraycopy(text,0,data,1,text.length);
+        synchronized(commandLock) {
+            // Only one setup request is outstanding. Reading the current credit avoids
+            // relying on a FLOW notification Android may have missed while idle.
+            begin(Step.READ);
+            if(!gatt.readCharacteristic(flow)) throw new IllegalStateException("Bluetooth link expired. Reconnect to the Flipper.");
+            await(8);
+            byte[] reply=exchangeRemoteCommand('q',data);
+            int end=6;
+            while(end<reply.length && reply[end]!=0) end++;
+            return new String(reply,6,end-6,java.nio.charset.StandardCharsets.UTF_8);
+        }
+    }
     private byte[] exchangeRemoteCommand(char op,byte[] payload)throws Exception {
         if("HUMPJ".indexOf(op)>=0)sampleStrength();
         remoteReplies.clear();
         // Read-only polls already receive an application-level acknowledgement.
         write(Wire.cat(new byte[]{'K','P','1',(byte)op},payload), "HUMPWB".indexOf(op)>=0);
-        byte[] reply=remoteReplies.poll(op=='J' ? 1500 : 3000,TimeUnit.MILLISECONDS);
+        byte[] reply=remoteReplies.poll(op=='q' ? 90000 : op=='J' ? 1500 : 3000,TimeUnit.MILLISECONDS);
         if(op=='J' && reply==null) {
             // This read is idempotent for radio state. Retry before the Remote idle watchdog.
             write(new byte[]{'K','P','1','J'},false);

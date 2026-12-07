@@ -8,7 +8,7 @@ plugins {
 
 // KAT Mobile's version follows KAT's. The version code is major * 10000 + minor * 100 + patch
 // (1.34.4 is 13404; 0.8.0 was 9).
-val katMobileVersion = "1.40.1"
+val katMobileVersion = "1.40.2-longRX"
 // The KAT release the receive core comes from: native/Cargo.toml's package version.
 val katCoreVersion = Regex("""(?m)^version\s*=\s*"([^"]+)"""")
     .find(rootProject.file("native/Cargo.toml").readText())?.groupValues?.get(1)
@@ -24,7 +24,7 @@ android {
         minSdk = 26
         targetSdk = 35
         versionName = katMobileVersion
-        versionCode = katMobileVersion.split('.').map(String::toInt).let { (major, minor, patch) -> major * 10000 + minor * 100 + patch }
+        versionCode = katMobileVersion.substringBefore('-').split('.').map(String::toInt).let { (major, minor, patch) -> major * 10000 + minor * 100 + patch }
         buildConfigField("String", "KAT_CORE", "\"$katCoreVersion\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -134,6 +134,7 @@ for (abi in katAbis) {
 tasks.named("preBuild") { dependsOn(copyKat) }
 
 dependencies {
+    implementation("org.eclipse.paho:org.eclipse.paho.client.mqttv3:1.2.5")
     implementation(platform("androidx.compose:compose-bom:2024.12.01"))
     implementation("androidx.activity:activity-compose:1.9.3")
     implementation("androidx.compose.material3:material3")

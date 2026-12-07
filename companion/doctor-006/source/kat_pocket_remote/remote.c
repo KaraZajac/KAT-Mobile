@@ -14,6 +14,7 @@
 #include <toolbox/level_duration.h>
 #include <stdatomic.h>
 #include "kat_fast_led.h"
+#include "remote_rx.h"
 #include "kat_pocket_remote_icons.h"
 
 #define HZ 433920000
@@ -31,6 +32,7 @@ typedef struct {
 } Request;
 
 typedef struct {
+    RemoteRx cloud;
     Bt* bt;
     Profile* profile;
     const SubGhzDevice* radio;
@@ -110,7 +112,7 @@ static uint16_t incoming(SerialServiceEvent event,void* ctx) {
             r->input_frame[r->input_size++]=byte;
             if(r->input_size<4) continue;
             uint8_t cmd=r->input_frame[3];
-            size_t needed=(cmd=='L')?104:(cmd=='F')?8:(cmd=='V'||cmd=='A')?5:4;
+            size_t needed=(cmd=='L'||cmd=='q')?104:(cmd=='F')?8:(cmd=='V'||cmd=='A')?5:4;
             if(r->input_size==needed) {
                 Request request={.cmd=cmd};
                 if(needed>4) memcpy(request.frame,r->input_frame+4,needed-4);
@@ -185,6 +187,13 @@ static bool led_pwm_frame(const int32_t* train) {
     }
     return true;
 }
+// Called only after the Princeton PWM framing and duty checks.
+static bool bench_lamp_frame(const int32_t* frame) {
+    unsigned address=0;
+    for(unsigned i=0;i<20;i++)
+        address=(address<<1)|(frame[2*i]>-frame[2*i+1]);
+    return address==(KAT_LED_WORD>>4) || address==(0x555403u>>4);
+}
 static void edge(bool high,uint32_t us,void* ctx) {
     Remote* r=ctx;
     if(r->preview_enabled) {
@@ -203,6 +212,19 @@ static void edge(bool high,uint32_t us,void* ctx) {
                     memcpy(r->led_snapshot,r->last_frame,sizeof(r->led_snapshot));
                     r->led_end_ms=furi_get_tick();
                     r->led_latched=true;
+                }
+                if(atomic_load(&r->cloud.active) &&
+                   (!atomic_load(&r->heard_named) || furi_get_tick()-atomic_load(&r->last_named_ms)>220)) {
+                    atomic_store(&r->cloud.event_tick,furi_get_tick());
+                    unsigned press=atomic_load(&r->cloud.presses)+1;
+                    unsigned slot=press%4;
+                    r->cloud.wave[slot].press=0;
+                    if(us<=UINT16_MAX && bench_lamp_frame(r->train)) {
+                        memcpy(r->cloud.wave[slot].durations,r->last_frame,sizeof(r->last_frame));
+                        r->cloud.wave[slot].durations[49]=(uint16_t)us;
+                        r->cloud.wave[slot].press=press;
+                    }
+                    atomic_fetch_add(&r->cloud.presses,1);
                 }
                 known=true;
                 atomic_store(&r->last_named_ms,furi_get_tick());
@@ -435,8 +457,40 @@ static void handle(Remote* r,const Request* request) {
     if(cmd=='X') atomic_store(&r->ready,false);
     if(cmd!='P' && cmd!='M' && cmd!='U') view_port_update(r->view);
 }
+static bool cloud_request(void* ctx,uint8_t* data) {
+    Remote* r=ctx;
+    if(r->profile && atomic_exchange(&r->input_consumed,false))
+        ble_svc_serial_notify_buffer_is_empty(r->profile->svc);
+    Request req;
+    if(furi_message_queue_get(r->requests,&req,0)!=FuriStatusOk || req.cmd!='q') return false;
+    memcpy(data,req.frame,100);
+    return true;
+}
+static void cloud_reply(void* ctx,uint8_t code,const char* value) {
+    Remote* r=ctx;
+    if(r->profile && atomic_exchange(&r->input_consumed,false))
+        ble_svc_serial_notify_buffer_is_empty(r->profile->svc);
+    uint8_t reply[110]={'K','P','1','q',code};
+    strlcpy((char*)reply+6,value,104);
+    if(r->profile) ble_svc_serial_update_tx(r->profile->svc,reply,sizeof(reply));
+}
+static uint32_t cloud_tune(void* ctx,uint32_t hz) {
+    Remote* r=ctx;
+    if(!subghz_devices_is_frequency_valid(r->internal,hz)) return 0;
+    rx(r,false);
+    uint32_t actual=subghz_devices_set_frequency(r->internal,hz);
+    rx(r,true);
+    return actual;
+}
+static float cloud_strength(void* ctx) {
+    return subghz_devices_get_rssi(((Remote*)ctx)->internal);
+}
 static void input(InputEvent* e,void* ctx) {
     Remote* r=ctx;
+    if(e->key==InputKeyBack && atomic_load(&r->cloud.active) && (e->type==InputTypeShort || e->type==InputTypeLong)) {
+        atomic_store(&r->cloud.exit_requested,true);
+        return;
+    }
     if(e->type==InputTypeShort) furi_message_queue_put(r->keys,&e->key,0);
 }
 static void draw(Canvas* c,void* ctx) {
@@ -455,12 +509,21 @@ static void draw(Canvas* c,void* ctx) {
             canvas_draw_str(c,3,62,"< Credits");
         } else {
             canvas_draw_icon(c,3,18,&I_cookie_small);
-            canvas_draw_str(c,24,27,"[ REMOTE v0.11 ]");
+            canvas_draw_str(c,24,27,"[ REMOTE v0.12 ]");
             canvas_draw_str(c,24,38,"Coded by CooKie");
             canvas_draw_str(c,3,49,"Thanks to Kara Zajac");
             canvas_draw_str(c,3,62,"Back");
             canvas_draw_str_aligned(c,126,62,AlignRight,AlignBottom,"GitHub >");
         }
+        return;
+    }
+    if(atomic_load(&r->cloud.active)) {
+        canvas_draw_str(c,3,26,"REMOTE RX   /   WI-FI");
+        canvas_draw_str(c,3,39,atomic_load(&r->cloud.status));
+        char count[32];
+        snprintf(count,sizeof(count),"Published %u  /  heard %u",atomic_load(&r->cloud.delivered),atomic_load(&r->cloud.presses));
+        canvas_draw_str(c,3,50,count);
+        canvas_draw_str(c,3,62,"Back: Stop");
         return;
     }
     const char* state=atomic_load(&r->error)?"Bluetooth unavailable":
@@ -478,7 +541,7 @@ static void draw(Canvas* c,void* ctx) {
     if(atomic_load(&r->dual)) snprintf(channel,sizeof(channel),"%s",atomic_load(&r->dual)==1?"INT FM  |  EXT AM":"INT AM  |  EXT FM");
     canvas_draw_str_aligned(c,64,46,AlignCenter,AlignBottom,channel);
     canvas_draw_line(c,1,51,126,51);
-    canvas_draw_str(c,1,62,"< About");
+    canvas_draw_str(c,1,62,"< About  > Wi-Fi");
     canvas_draw_str_aligned(c,126,62,AlignRight,AlignBottom,
         !atomic_load(&r->enabled)?"OK: Enable":atomic_load(&r->ready)?"OK: End":"Back: Exit");
 }
@@ -531,6 +594,37 @@ int32_t kat_pocket_remote_app(void* arg) {
                     atomic_store(&r->links,k==InputKeyRight);
             }
             else if(k==InputKeyBack) break;
+            else if(k==InputKeyRight) {
+                dual_stop(r);
+                rx(r,false);
+                const SubGhzDevice* previous=r->radio;
+                r->radio=r->internal;
+                bool powered=power_is_otg_enabled(power);
+                if(!powered) power_enable_otg(power,true);
+                subghz_devices_reset(r->radio);
+                subghz_devices_load_preset(r->radio,FuriHalSubGhzPresetOok650Async,NULL);
+                uint32_t hz=subghz_devices_set_frequency(r->radio,HZ);
+                r->cloud.keys=r->keys;
+                r->cloud.owner=r;
+                r->cloud.request=cloud_request;
+                r->cloud.reply=cloud_reply;
+                r->cloud.strength=cloud_strength;
+                r->cloud.tune=cloud_tune;
+                r->cloud.view=r->view;
+                atomic_store(&r->cloud.status,"Starting");
+                atomic_store(&r->cloud.presses,0);
+                atomic_store(&r->cloud.delivered,0);
+                atomic_store(&r->cloud.exit_requested,false);
+                atomic_store(&r->cloud.active,true);
+                rx(r,true);
+                remote_rx_run(&r->cloud,hz);
+                rx(r,false);
+                atomic_store(&r->cloud.active,false);
+                r->radio=previous;
+                subghz_devices_load_preset(r->radio,FuriHalSubGhzPresetOok650Async,NULL);
+                atomic_store(&r->rx_hz,subghz_devices_set_frequency(r->radio,r->requested_hz));
+                if(!powered) power_enable_otg(power,false);
+            }
             else if(k==InputKeyLeft) atomic_store(&r->about,true);
             else if(k==InputKeyOk && !settings.enabled) {
                 settings.enabled=true;
@@ -549,7 +643,14 @@ int32_t kat_pocket_remote_app(void* arg) {
         dual_sample(r);
         monitor_preview(r);
         Request request;
-        if(furi_message_queue_get(r->requests,&request,0)==FuriStatusOk) handle(r,&request);
+        if(furi_message_queue_get(r->requests,&request,0)==FuriStatusOk) {
+            if(request.cmd=='q' && ((uint8_t*)request.frame)[0]=='O' && !atomic_load(&r->receiving)) {
+                InputKey key=InputKeyRight;
+                atomic_store(&r->about,false);
+                furi_message_queue_put(r->keys,&key,0);
+                cloud_reply(r,0,"Opening");
+            } else handle(r,&request);
+        }
         if(atomic_load(&r->ready) && furi_get_tick()-r->last_poll>5000) {
             dual_stop(r); rx(r,false); atomic_store(&r->ready,false); view_port_update(r->view);
         }

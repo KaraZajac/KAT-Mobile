@@ -201,6 +201,13 @@ class MainActivity:ComponentActivity(){
     if(quick)AlertDialog(onDismissRequest={quick=false},title={Text("Display & alerts")},text={Column(Modifier.verticalScroll(rememberScrollState())){AppearanceControls()}},confirmButton={TextButton(onClick={quick=false}){Text("Done")}})
     var tab by rememberSaveable{mutableIntStateOf(0)}
     var bluetooth by rememberSaveable { mutableStateOf(false) }
+    var longRxListening by rememberSaveable { mutableStateOf<Boolean?>(null) }
+    var longRxSetup by remember { mutableStateOf(false) }
+    var modeNotice by remember { mutableStateOf<String?>(null) }
+    modeNotice?.let { message ->
+        AlertDialog(onDismissRequest={modeNotice=null},title={Text("Receiver in use")},
+            text={Text(message)},confirmButton={TextButton(onClick={modeNotice=null}){Text("OK")}})
+    }
     var switchTo by remember { mutableStateOf<Int?>(null) }
     var switching by remember { mutableStateOf(false) }
     var lastUsb by rememberSaveable { mutableStateOf<String?>(null) }
@@ -208,7 +215,7 @@ class MainActivity:ComponentActivity(){
     LaunchedEffect(usbFlipper?.deviceName){
         val name=usbFlipper?.deviceName
         if(name==null && pendingUsbSwitch){pendingUsbSwitch=false;switchTo=null}
-        if(name!=null && name!=lastUsb && tab==0 && !pocketActive && !offline && !status.transmitting){
+        if(name!=null && name!=lastUsb && tab==0 && longRxListening!=true && !pocketActive && !offline && !status.transmitting){
             if(status.running && status.radioKind!=RadioKind.FLIPPER){
                 pendingUsbSwitch=true
                 switchTo=5
@@ -440,9 +447,18 @@ class MainActivity:ComponentActivity(){
         if(c.edgePreview==null) Row{TextButton(onClick={exportCapture(c,"fob")},enabled=c.pulses.isNotEmpty()){Text("KAT FOB")};TextButton(onClick={exportCapture(c,"sub")},enabled=c.pulses.isNotEmpty()){Text("RAW SUB")};TextButton(onClick={exportCapture(c,"json")}){Text("JSON")}}
     }},dismissButton={TextButton(onClick={Hub.delete(setOf(c.id));selected=null}){Text("Delete signal",color=MaterialTheme.colorScheme.error)}},confirmButton={TextButton(onClick={selected=null}){Text("Close")}})}
     Scaffold(containerColor=Bg,bottomBar={NavigationBar(containerColor=Bg){
-        val tabs=listOf(0 to ("HackRF" to Icons.Outlined.GraphicEq),5 to ("Flipper" to Icons.Outlined.Sensors),1 to ("Signals" to Icons.Outlined.ListAlt),2 to ("Archive" to Icons.Outlined.FolderOpen),3 to ("Settings" to Icons.Outlined.Tune),4 to ("About" to Icons.Outlined.AutoAwesome))
+        val tabs=listOf(0 to ("HackRF" to Icons.Outlined.GraphicEq),5 to ("Flipper" to Icons.Outlined.Sensors),6 to ("Long RX" to Icons.Outlined.CloudQueue),1 to ("Signals" to Icons.Outlined.ListAlt),2 to ("Archive" to Icons.Outlined.FolderOpen),3 to ("Settings" to Icons.Outlined.Tune),4 to ("About" to Icons.Outlined.AutoAwesome))
         tabs.forEach { (id,item) -> NavigationBarItem(selected=tab==id,onClick={
-            if((id==0 && (pocketActive || flipperLive)) || (id==5 && status.running && !flipperLive)) switchTo=id
+            if(id==6 && (pocketActive || btReady || flipperLive || usbReady)) {
+                modeNotice=when {
+                    pocketActive || btReady -> "Disconnect the Bluetooth link in Flipper before opening Long RX."
+                    flipperLive -> "Stop USB reception and unplug the Flipper from the phone before opening Long RX."
+                    else -> "Unplug the Flipper USB cable from the phone before opening Long RX."
+                }
+            } else if(id==5 && (longRxListening==true || longRxSetup)) {
+                modeNotice=if(longRxSetup) "Finish the Bluetooth operation or close setup in Long RX before opening Flipper."
+                    else "In Long RX, tap Disconnect server before opening Flipper."
+            } else if((id==0 && (pocketActive || flipperLive)) || (id==5 && status.running && !flipperLive)) switchTo=id
             else {tab=id;if(id==1) protocolFilter=null}
         },enabled=!switching && !(status.transmitting && id in listOf(0,5)), icon={Icon(item.second,item.first)},label={Text(item.first,fontSize=10.sp,maxLines=1,softWrap=false)},colors=NavigationBarItemDefaults.colors(indicatorColor=Green.copy(alpha=.15f),selectedIconColor=Green)) }
     }}){insets->Column(Modifier.fillMaxSize().padding(insets).padding(horizontal=18.dp)){
@@ -456,7 +472,7 @@ class MainActivity:ComponentActivity(){
             if(attached&&tab==0)IconButton(onClick={update(look.copy(muted=!look.muted))}){Icon(if(look.muted)Icons.Outlined.VolumeOff else Icons.Outlined.VolumeUp,if(look.muted)"Unmute alerts" else "Mute alerts")}
             val flipperConnected=(bluetooth && (btReady || pocketActive && flipperLive)) || (!bluetooth && usbReady)
             val headerConnected=if(tab==5) flipperConnected else attached||status.running
-            LinkStatus(when{status.transmitting->"TX";tab==5 && flipperConnected->"CONNECTED";status.running->"RX LIVE";offline->"IQ FILE";headerConnected->"CONNECTED";else->"IDLE"},headerConnected)
+            if(tab!=6) LinkStatus(when{status.transmitting->"TX";tab==5 && flipperConnected->"CONNECTED";status.running->"RX LIVE";offline->"IQ FILE";headerConnected->"CONNECTED";else->"IDLE"},headerConnected)
             IconButton(onClick={quick=true}){Icon(Icons.Outlined.Tune,"Display and alerts")}
             if(tab==5) Image(androidx.compose.ui.res.painterResource(R.drawable.remote_cookie),"KAT Pocket Remote",Modifier.size(24.dp))
 
@@ -465,6 +481,7 @@ class MainActivity:ComponentActivity(){
         val wide=androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp>=700
         Row(Modifier.fillMaxWidth().weight(1f),horizontalArrangement=Arrangement.spacedBy(16.dp)){
         Box(Modifier.weight(1f).fillMaxHeight(),contentAlignment=Alignment.TopCenter) { Box(Modifier.widthIn(max=if(tab==0)960.dp else 840.dp).fillMaxSize()){when(tab){
+            6->RemoteRxScreen(longRxListening,{longRxListening=it},{longRxSetup=it})
             0->LazyColumn(modifier=Modifier.testTag("receiver-feed"),verticalArrangement=Arrangement.spacedBy(14.dp),contentPadding=PaddingValues(bottom=20.dp)){
                 item{
                     val radioTitle=when(status.radioKind){RadioKind.HACKRF->"RADIO / HACKRF";RadioKind.RTLSDR->"RADIO / RTL-SDR";RadioKind.FLIPPER->"RADIO / FLIPPER ZERO";null->"HACKRF / RTL-SDR"}
@@ -853,7 +870,7 @@ internal fun captureChannel(c:Capture):String{
         item{Frame("KAT MOBILE"){Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){OutlinedButton(onClick={whatsNew=true}){Text("What's new")};OutlinedButton(onClick={uriHandler.openUri("https://kat.karazajac.io/")}){Text("Kara Zajac ↗")}};OutlinedButton(
             onClick={uriHandler.openUri("https://github.com/KaraZajac/KAT-Mobile")},
             modifier=Modifier.fillMaxWidth()
-        ){Text("Explore KAT Mobile on GitHub ↗")};Text("KAT Mobile RX ${BuildConfig.VERSION_NAME}\nReceive core: KAT ${BuildConfig.KAT_CORE}\nRadios: HackRF (RX + TX) · RTL-SDR R820T/R820T2/R828D (RX only) · Flipper Zero (RX + TX, its command line)\nConnections: Android USB Host or Bluetooth with KAT Pocket Remote.",fontSize=12.sp,color=Dim);Text("${NativeDecoder.protocols.size} native KAT receive decoders, plus Nexus/TFA and Rubicson/Solight sensors. A format match does not confirm a manufacturer; not every physical model has been verified.",fontSize=12.sp,color=Dim);Text("KAT's receive core identifies each signal, and KAT's encoders send Replay, Send next code and the car and gate buttons through the HackRF or a Flipper Zero (a signal's details, Transmit). Key recovery is not part of the app. Imported FOB metadata is preserved.",fontSize=12.sp,color=Dim);Text("Data stays on this device. Sessions use Android Keystore encryption; IQ recordings are stored in app-private storage. No network permission.",fontSize=12.sp,color=Dim);Text("KAT source: BSD-3-Clause, © 2026 .kara. Embedded RTL-SDR control driver adapted from rtl-sdr-rs (MPL-2.0). Original license notices are included in the project and APK.",fontSize=11.sp,color=Dim)}}
+        ){Text("Explore KAT Mobile on GitHub ↗")};Text("KAT Mobile RX ${BuildConfig.VERSION_NAME}\nReceive core: KAT ${BuildConfig.KAT_CORE}\nRadios: HackRF (RX + TX) · RTL-SDR R820T/R820T2/R828D (RX only) · Flipper Zero (RX + TX, its command line)\nConnections: Android USB Host or Bluetooth with KAT Pocket Remote.",fontSize=12.sp,color=Dim);Text("${NativeDecoder.protocols.size} native KAT receive decoders, plus Nexus/TFA and Rubicson/Solight sensors. A format match does not confirm a manufacturer; not every physical model has been verified.",fontSize=12.sp,color=Dim);Text("KAT's receive core identifies each signal, and KAT's encoders send Replay, Send next code and the car and gate buttons through the HackRF or a Flipper Zero (a signal's details, Transmit). Key recovery is not part of the app. Imported FOB metadata is preserved.",fontSize=12.sp,color=Dim);Text("Sessions use Android Keystore encryption. IQ recordings stay in app-private storage. When you enable Long Range Remote RX, the phone connects to your MQTT broker over TLS for receiver status and reception history.",fontSize=12.sp,color=Dim);Text("KAT source: BSD-3-Clause, © 2026 .kara. Embedded RTL-SDR control driver adapted from rtl-sdr-rs (MPL-2.0). Original license notices are included in the project and APK.",fontSize=11.sp,color=Dim)}}
         item{Frame("FLIPPER DUAL RX"){
             Text("Use the internal CC1101 and an external module together over Bluetooth. KAT Pocket Remote 0.11 listens on one frequency with AM/OOK on one radio and FM/2-FSK on the other.")
             Text("Tap a trace to inspect both levels. Select Princeton frame to see where a measured LED frame falls on the Flipper timeline. Named Dual events stay on this phone and can be reopened from the Flipper tab.",color=Dim,fontSize=13.sp)
@@ -870,6 +887,10 @@ internal fun captureChannel(c:Capture):String{
 
 @Composable private fun WhatsNew(close:()->Unit){
     AlertDialog(onDismissRequest=close,title={Text("What's new · ${BuildConfig.VERSION_NAME}")},text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)){
+        Text("1.40.2-longRX · Long Range Remote RX",color=Green,fontWeight=FontWeight.Bold)
+        Text("Test your MQTT broker, then connect over Bluetooth to set the receiver frequency and choose a Wi-Fi network for the ESP-AT module. Once the uplink is verified, follow the receiver from the Long RX tab over cellular or Wi-Fi.")
+        Text("Live reception and SD history",color=Cyan,fontWeight=FontWeight.Bold)
+        Text("Watch receiver status and signal strength live. The Flipper keeps a local journal while the phone is away. Open a saved event to inspect its reception trace and, when available, the measured HIGH and LOW pulse durations.")
         Text("1.40.1 · Dual AM/FM reception",color=Green,fontWeight=FontWeight.Bold)
         Text("Connect KAT Pocket Remote 0.11 with an external CC1101 attached. Choose AM EXT / FM INT or AM INT / FM EXT. Dual channel monitor shows two activity strips, resizable level plots and 64 paired readings on a shared dBm scale.")
         Text("Inspect a burst",color=Cyan,fontWeight=FontWeight.Bold)
