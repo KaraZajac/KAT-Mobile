@@ -43,7 +43,12 @@ import kotlin.math.abs
 
 @Composable internal fun CompareView(first:String,second:String,close:()->Unit){
     val pair by produceState<Pair<Capture,Capture>?>(null,first,second){
-        value=withContext(Dispatchers.IO){val a=Hub.library?.get(first);val b=Hub.library?.get(second);if(a!=null&&b!=null)a to b else null}
+        val recordings=withContext(Dispatchers.IO){
+            val a=Hub.library?.get(first)
+            val b=Hub.library?.get(second)
+            if(a!=null && b!=null)a to b else null
+        }
+        withContext(Dispatchers.Main.immediate){value=recordings}
     }
     AlertDialog(onDismissRequest=close,title={Text("Compare recordings")},text={Column(verticalArrangement=Arrangement.spacedBy(12.dp)){
         val samples=pair
