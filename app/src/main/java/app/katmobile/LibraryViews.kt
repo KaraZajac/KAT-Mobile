@@ -4,6 +4,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -41,7 +43,12 @@ import java.util.Locale
             items(rows.take(number),key={if(group)it.protocol else it.id}){r->
                 Column(Modifier.fillMaxWidth().testTag(if(group)"protocol-group-"+r.protocol else "capture-row")
                     .then(if(compact)Modifier else Modifier.background(Panel,androidx.compose.foundation.shape.RoundedCornerShape(8.dp))).clickable{if(group)openGroup(r.protocol)else openRecord(r.id)}.padding(horizontal=12.dp,vertical=if(compact)4.dp else 10.dp)){
-                    Text(r.protocol,color=signalColor(r.protocol),style=MaterialTheme.typography.titleSmall)
+                    val commandKey by produceState<String?>(null,collection,r.id,r.protocol){
+                        if(!group && collection=="live" && !r.protocol.equals("Unknown",true))
+                            value=withContext(Dispatchers.IO){db.get(r.id)?.commandKey()}
+                    }
+                    val name=commandKey?.let{storedName(LocalContext.current.getSharedPreferences("command_names",android.content.Context.MODE_PRIVATE),it)}
+                    Text(if(name.isNullOrBlank())r.protocol else "${r.protocol} · $name",color=signalColor(r.protocol),style=MaterialTheme.typography.titleSmall)
                     Text(if(group)recordCount(r.count)+" · ×"+r.hits else String.format(Locale.US,"%.3f MHz  ·  ×%d",r.frequency/1e6,r.hits),fontFamily=MeterFont,fontSize=12.sp)
                     Text(if(elapsed)String.format(Locale.US,"~%.3f s",r.heard/1000.0) else SimpleDateFormat("dd MMM · HH:mm:ss",Locale.getDefault()).format(Date(r.heard)),fontSize=11.sp,color=Dim)
                     if(compact)HorizontalDivider(Modifier.padding(top=3.dp),color=Dim.copy(alpha=.24f))
@@ -64,9 +71,35 @@ import java.util.Locale
     return rows
 }
 
-@Composable internal fun ArchivedRecord(collection:String,id:String,close:()->Unit){
+@Composable internal fun ArchivedRecord(collection:String,id:String,analysis:AnalysisResult?=null,sourceUri:android.net.Uri?=null,close:()->Unit){
     val context=LocalContext.current;val scope=rememberCoroutineScope()
-    val c by produceState<Capture?>(null,collection,id){runCatching{withContext(Dispatchers.IO){Hub.library?.get(id,collection)}}.onSuccess{value=it}.onFailure{Hub.notice.value="Could not open recording: "+it.message}}
+    val c by produceState<Capture?>(null,collection,id){
+        val result=withContext(Dispatchers.IO){runCatching{
+            requireNotNull(Hub.library?.get(id,collection)){"Recording unavailable"}
+        }}
+        withContext(Dispatchers.Main.immediate){
+            result.onSuccess{value=it}.onFailure{Hub.notice.value="Could not open recording: "+it.message}
+        }
+    }
+    var clipPath by rememberSaveable(id){mutableStateOf<String?>(null)}
+    var reviewClip by rememberSaveable(id){mutableStateOf(false)}
+    clipPath?.let { path ->
+        val clip=java.io.File(path)
+        val uri=android.net.Uri.fromFile(clip)
+        val revision by AnalysisHistory.revision.collectAsState()
+        val report=remember(uri,revision){AnalysisHistory.read(context,uri)}
+        if(reviewClip && report!=null){
+            AnalysisView(report,uri.toString()){reviewClip=false;clipPath=null}
+        } else {
+            val busy by Hub.offlineBusy.collectAsState()
+            val radio by Hub.status.collectAsState()
+            RecordingActions(clip,false,busy || radio.running,false,{reviewClip=false;clipPath=null}) {
+                runCatching { Hub.analyze(context,uri) }.onSuccess { reviewClip=true }
+                    .onFailure { Hub.notice.value=it.message ?: "Could not analyze clip" }
+            }
+        }
+        return
+    }
     var format by rememberSaveable{mutableStateOf("json")}
     val picker=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")){uri->
         if(uri!=null)scope.launch{runCatching{withContext(Dispatchers.IO){
@@ -75,13 +108,19 @@ import java.util.Locale
             requireNotNull(context.contentResolver.openOutputStream(uri,"wt")).bufferedWriter().use{it.write(text)}
         }}.onFailure{Hub.notice.value="Export failed: "+it.message}}
     }
-    AlertDialog(onDismissRequest=close,title={Text(c?.protocol?:"Recording")},text={Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
+    AlertDialog(modifier=Modifier.testTag("archived-record-$id"),onDismissRequest=close,title={Text(c?.protocol?:"Recording")},text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)){
         c?.let{r->
+            if(collection=="live")SignalHistory(r)
             Text(captureChannel(r)+"  ·  "+r.modulation,color=Cyan)
             Text(captureSource(r),color=Dim,fontFamily=MeterFont,fontSize=12.sp)
             if(r.edgePreview!=null) SavedEdgePreview(r.edgePreview) else if(r.rfPeak!=null) SavedRfPeak(r.rfPeak) else {
             Text("${r.pulses.size} pulses  ·  ${r.durationUs/1000.0} ms")
             PulsePlot(r,Modifier.fillMaxWidth().height(90.dp))
+            }
+            if(analysis!=null && sourceUri!=null) {
+                val bounds=r.iqSampleRange
+                if(bounds!=null) ClipSelection(analysis,sourceUri,bounds){clipPath=it.path}
+                else Text("Analyze the original IQ recording again to enable clip selection.",color=Dim,fontSize=12.sp)
             }
             if(r.edgePreview==null) Row{listOf("sub","json").forEach{kind->TextButton(onClick={format=kind;picker.launch("KAT_${r.id}.$kind")},enabled=kind!="sub"||r.pulses.isNotEmpty()){Text("Export "+kind.uppercase())}}}
         }

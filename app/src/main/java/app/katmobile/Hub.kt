@@ -17,6 +17,7 @@ object Hub {
     data class LiveBurst(val capture:Capture,val receivedAt:Long)
     val lastFlipperBurst=MutableStateFlow<LiveBurst?>(null)
     val latestReception=MutableStateFlow<Capture?>(null)
+    val finishedIq = MutableStateFlow<java.io.File?>(null)
     val status=MutableStateFlow(RadioStatus())
     val logs=MutableStateFlow<List<String>>(emptyList())
     val notice=MutableStateFlow("")
@@ -109,7 +110,7 @@ object Hub {
             captures.value=bounded(captures.value+c)
             latestReception.value=c
         }
-        latestReception.value?.let{entry->runCatching{library?.put(entry,c.time)}.onFailure{notice.value="Signal not saved to library: "+it.message}}
+        latestReception.value?.let{entry->runCatching{library?.record(entry,c)}.onFailure{notice.value="Signal not saved to library: "+it.message}}
         if(c.source=="Pocket BLE live" || c.source==RadioKind.FLIPPER.label) {
             if(c.edgePreview==null) LedRecording.accept(c)
             lastFlipperBurst.value=LiveBurst(c.copy(id=latestReception.value?.id ?: c.id,repeats=latestReception.value?.repeats ?: c.repeats),android.os.SystemClock.elapsedRealtime())
@@ -182,32 +183,80 @@ object Hub {
         library?.put(c);captures.value=bounded(captures.value+c);persist()
     }
     @Synchronized fun restore(state:Saved){check(!status.value.running&&!offlineBusy.value){"Stop reception or the IQ analysis before importing a session"};state.settings.validate();library?.replace(state.captures);generation++;settings.value=state.settings;captures.value=bounded(state.captures);latestReception.value=null;lastRecognized.value=null;persist()}
+    val exportingIq = MutableStateFlow(false)
+
+    fun exportRecording(context: Context, uri: android.net.Uri, file: java.io.File, target: IqFormat?) {
+        if (!exportingIq.compareAndSet(false, true)) return
+        val resolver = context.applicationContext.contentResolver
+        scope.launch {
+            try {
+                val source = requireNotNull(IqFormat.fromName(file.name))
+                if(target==null) {
+                    val stream=resolver.openOutputStream(uri,"wt") ?: error("Could not open destination")
+                    stream.use { exportSigmf(file,it,settings.value) }
+                } else file.inputStream().use { input ->
+                    val stream = resolver.openOutputStream(uri, "wt") ?: error("Could not open destination")
+                    stream.use { input.exportIq(source, target, it) { ensureActive() } }
+                }
+                notice.value = "IQ recording exported"
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (e: Exception) {
+                notice.value = e.message ?: "IQ export failed"
+            } finally {
+                exportingIq.value = false
+            }
+        }
+    }
+
     fun cancelAnalysis(){analysis?.cancel()}
-    fun analyze(context:Context,uri:android.net.Uri){
+    internal fun iqDocumentName(context:Context,uri:android.net.Uri):String {
+        val column=android.provider.OpenableColumns.DISPLAY_NAME
+        return context.contentResolver.query(uri,arrayOf(column),null,null,null)?.use {
+            if(it.moveToFirst()) it.getString(0) else null
+        }.orEmpty().ifBlank { uri.lastPathSegment.orEmpty() }
+    }
+    internal fun isIqZip(context:Context,uri:android.net.Uri,name:String):Boolean =
+        name.endsWith(".zip",true) || context.contentResolver.getType(uri) in setOf("application/zip","application/x-zip-compressed")
+
+    val openedIqReport=MutableStateFlow<String?>(null)
+    fun analyze(context:Context,uri:android.net.Uri, sharedZip:Boolean=false,openReport:Boolean=false){
         check(!status.value.running&&!offlineBusy.value){"Reception or analysis is already running"}
         offlineBusy.value=true
         analysis=scope.launch{
             val batch=java.util.UUID.randomUUID().toString();var complete=false
             val s=settings.value;var receiver:ReceivePipeline?=null
             try{
-                val name=context.contentResolver.query(uri,arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),null,null,null)?.use{if(it.moveToFirst())it.getString(0)else""}.orEmpty().ifBlank{uri.lastPathSegment.orEmpty()}
-                // 16-bit files too (a PortaPack .C16): read as 8-bit they analyzed to garbage, reported as complete.
-                require(listOf(".cf32",".c16",".cs16").none{name.endsWith(it,true)}){"This version analyzes 8-bit IQ files (CS8, CU8, a PortaPack .C8)"}
-                val unsigned=name.endsWith(".cu8",true)
-                val iqFormat=if(unsigned)IqFormat.CU8 else IqFormat.CS8
+                val suppliedName=iqDocumentName(context,uri)
+                val zip = sharedZip || isIqZip(context,uri,suppliedName)
+                val recordingUri = if(zip) {
+                    status.value=RadioStatus(device="IQ file",message="Opening SigMF ZIP…")
+                    val root=requireNotNull(context.getExternalFilesDir(null)) { "Recording storage is unavailable" }
+                    val file=requireNotNull(context.contentResolver.openInputStream(uri)) { "Could not open ZIP" }.use {
+                        importSigmf(it,java.io.File(root,"recordings"),s.recordingQuotaMb*1048576L){ensureActive()}
+                    }
+                    android.net.Uri.fromFile(file)
+                } else uri
+                val name=if(zip) recordingUri.lastPathSegment!! else suppliedName
+                val iqFormat=IqFormat.fromName(name) ?: IqFormat.CS8
                 val spec=StateFormat.iqSpec(name,s)
                 val counts=mutableMapOf<String,Int>();val measurements=mutableMapOf<String,SignalMeasurement>();var totalBytes=0L
-                val engine=ReceivePipeline(s.copy(sampleRate=spec.rate,frequency=spec.target),spec.offsetHz,iqFormat,"IQ file"){c->library?.put(c,heard=totalBytes*500/spec.rate,collection=batch);counts[c.protocol]=(counts[c.protocol]?:0)+1;measurements[c.protocol]=SignalMeasurement(c.heardFrequency,c.modulation,c.pulses.size,c.durationUs);add(c)};receiver=engine
+                val engine=ReceivePipeline(s.copy(sampleRate=spec.rate,frequency=spec.target),spec.offsetHz,iqFormat,"IQ file"){c->library?.put(c,heard=(c.iqSampleRange?.start ?: (totalBytes/iqFormat.bytesPerPair))*1000/spec.rate,collection=batch);counts[c.protocol]=(counts[c.protocol]?:0)+1;measurements[c.protocol]=SignalMeasurement(c.heardFrequency,c.modulation,c.pulses.size,c.durationUs);add(c)};receiver=engine
                 status.value=RadioStatus(device="IQ file",activeSampleRate=spec.rate,frequency=engine.frequency,message="Analyzing: $name")
-                context.contentResolver.openInputStream(uri)!!.use{input->
-                    val buffer=ByteArray(32768);var carry=0;var read=0L;var refreshed=0L
-                    while(true){ensureActive();val n=input.read(buffer,carry,buffer.size-carry);if(n<0){require(carry==0){"The IQ file contains an incomplete sample pair"};break}
-                        val all=n+carry;val length=all and -2;val odd=if(all%2==1)buffer[all-1]else 0.toByte()
-                        read+=length;totalBytes=read;engine.process(buffer,length)
-                        if(System.currentTimeMillis()-refreshed>200){status.value=status.value.copy(bytes=read,powerDb=engine.powerDb,spectrumCenter=spec.target-spec.offsetHz.toLong(),spectrum=Spectrum.fft(buffer,length,unsigned));refreshed=System.currentTimeMillis()}
-                        carry=all%2;if(carry==1)buffer[0]=odd
+                context.contentResolver.openInputStream(recordingUri)!!.use{input->
+                    var refreshed=0L
+                    input.readIqBlocks(iqFormat) { buffer,length ->
+                        ensureActive()
+                        totalBytes+=length
+                        engine.process(buffer,length)
+                        if(System.currentTimeMillis()-refreshed>200) {
+                            status.value=status.value.copy(bytes=totalBytes,powerDb=engine.powerDb,
+                                spectrumCenter=spec.target-spec.offsetHz.toLong(),spectrum=Spectrum.fft(buffer,length,iqFormat))
+                            refreshed=System.currentTimeMillis()
+                        }
                     }
-                };engine.flush();val previous=AnalysisHistory.read(context,uri)?.collection;AnalysisHistory.save(context,uri,AnalysisResult(name,totalBytes,spec.rate,spec.target,counts.toMap(),measurements.toMap(),batch,true));complete=true;previous?.let{library?.drop(it)};log("IQ analysis complete");status.value=status.value.copy(message="IQ analysis is complete")
+                };engine.flush();val previous=AnalysisHistory.read(context,recordingUri)?.collection;AnalysisHistory.save(context,recordingUri,AnalysisResult(name,totalBytes,spec.rate,spec.target,counts.toMap(),measurements.toMap(),batch,true,totalBytes/iqFormat.bytesPerPair));complete=true;previous?.let{library?.drop(it)};log("IQ analysis complete");status.value=status.value.copy(message="IQ analysis is complete")
+                if(zip || openReport) openedIqReport.value=recordingUri.toString()
             }catch(_:CancellationException){log("IQ analysis canceled")}
             catch(e:Exception){notice.value=e.message?:"Could not read the IQ file"}
             finally{if(!complete)runCatching{library?.drop(batch)};receiver?.close();offlineBusy.value=false;persist()}

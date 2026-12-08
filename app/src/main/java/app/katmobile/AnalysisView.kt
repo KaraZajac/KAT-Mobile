@@ -19,7 +19,9 @@ import java.util.Locale
 
 /** Only compact counts are retained. No second copy of the IQ or captured payloads. */
 internal data class SignalMeasurement(val frequency:Long,val modulation:String,val pulses:Int,val duration:Long)
-internal data class AnalysisResult(val name:String,val bytes:Long,val rate:Int,val frequency:Long,val counts:Map<String,Int>,val measurements:Map<String,SignalMeasurement>?=null,val collection:String?=null,val timed:Boolean=false)
+internal data class AnalysisResult(val name:String,val bytes:Long,val rate:Int,val frequency:Long,val counts:Map<String,Int>,val measurements:Map<String,SignalMeasurement>?=null,val collection:String?=null,val timed:Boolean=false,val samplePairs:Long?=null) {
+    val durationSeconds get()=(samplePairs ?: (bytes/2)).toDouble()/rate
+}
 internal object AnalysisHistory {
     private val changes = MutableStateFlow(0L)
     val revision = changes.asStateFlow()
@@ -33,12 +35,12 @@ internal object AnalysisHistory {
     fun read(context:Context,uri:Uri):AnalysisResult?=runCatching{StateFormat.gson.fromJson(store(context).getString(uri.toString(),null),AnalysisResult::class.java)}.getOrNull()
     fun remove(context:Context,uri:Uri){read(context,uri)?.collection?.let{Hub.library?.drop(it)};store(context).edit().remove(uri.toString()).apply(); changes.update { it + 1 }}
 }
-@Composable internal fun AnalysisView(result:AnalysisResult,close:()->Unit){
+@Composable internal fun AnalysisView(result:AnalysisResult,sourceKey:String,close:()->Unit){
     var expanded by remember(result){mutableStateOf<String?>(null)}
     var record by androidx.compose.runtime.saveable.rememberSaveable(result.collection){mutableStateOf<String?>(null)}
     var browse by androidx.compose.runtime.saveable.rememberSaveable(result.collection){mutableStateOf<String?>(null)}
     val collection=result.collection
-    if(record!=null&&collection!=null){ArchivedRecord(collection,record!!){record=null};return}
+    if(record!=null&&collection!=null){ArchivedRecord(collection,record!!,result,Uri.parse(sourceKey)){record=null};return}
     if(browse!=null&&collection!=null){
         AlertDialog(onDismissRequest={browse=null},title={Text(browse!!)},text={Box(Modifier.fillMaxWidth().height(360.dp)){
             LibraryList(collection,"",browse,false,50,{},{record=it},elapsed=result.timed)
@@ -49,9 +51,10 @@ internal object AnalysisHistory {
         Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)){
             Text(result.name,fontFamily=MeterFont,color=Cyan)
             Text(String.format(Locale.US,"%.3f MHz  ·  %.2f MS/s",result.frequency/1e6,result.rate/1e6))
-            Text(String.format(Locale.US,"%.2f s  ·  %,d bytes",result.bytes/(2.0*result.rate),result.bytes),color=Dim)
+            Text(String.format(Locale.US,"%.2f s  ·  %,d bytes",result.durationSeconds,result.bytes),color=Dim)
             HorizontalDivider()
-            Text("${result.counts.values.sum()} detections",style=MaterialTheme.typography.titleLarge)
+            val count=result.counts.values.sum()
+            Text(if(count==1) "1 detection" else "$count detections",style=MaterialTheme.typography.titleLarge)
             if(result.timed)DetectionTimeline(result){record=it}
             val peak=result.counts.values.maxOrNull()?:1
             if(result.counts.isEmpty())Text("No signals detected in this recording.")

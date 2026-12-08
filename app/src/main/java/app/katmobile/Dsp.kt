@@ -31,17 +31,17 @@ internal class SpectrumWindow(private val unsigned:Boolean){
 
 object Spectrum {
     fun fft(bytes:ByteArray,length:Int=bytes.size,unsigned:Boolean=false):List<Float>{
-        val size=1024;if(length<size*2)return emptyList()
+        return fft(bytes,length,if(unsigned) IqFormat.CU8 else IqFormat.CS8)
+    }
+    fun fft(bytes:ByteArray,length:Int,format:IqFormat):List<Float>{
+        val size=1024
+        if(length<size*format.bytesPerPair)return emptyList()
+        val data=java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN)
         val re=DoubleArray(size);val im=DoubleArray(size)
         for(i in 0 until size){
             val w=0.5-0.5*cos(2*PI*i/(size-1))
-            if(unsigned){
-                re[i]=((bytes[i*2].toInt() and 0xFF)-127.5)/128.0*w
-                im[i]=((bytes[i*2+1].toInt() and 0xFF)-127.5)/128.0*w
-            }else{
-                re[i]=bytes[i*2]/128.0*w
-                im[i]=bytes[i*2+1]/128.0*w
-            }
+            re[i]=data.iqComponent(format)*w
+            im[i]=data.iqComponent(format)*w
         }
         var j=0
         for(i in 1 until size){var bit=size shr 1;while(j and bit!=0){j=j xor bit;bit=bit shr 1};j=j xor bit;if(i<j){val r=re[i];re[i]=re[j];re[j]=r;val q=im[i];im[i]=im[j];im[j]=q}}

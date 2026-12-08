@@ -7,6 +7,130 @@ import java.nio.ByteOrder
 import kotlin.math.*
 
 class CoreTest {
+    @Test fun iqClipUsesWholePairsAndClampsBothEnds() {
+        val data=ByteArray(80){it.toByte()}
+        for(width in listOf(2,4,8)){
+            val range=IqSampleRange(2,5).withContextMs(1000,80L/width,1)
+            val output=java.io.ByteArrayOutputStream()
+            copyIqRange(data.inputStream(),output,range,width){}
+            assertArrayEquals(data.copyOfRange(width,6*width),output.toByteArray())
+        }
+        assertEquals(IqSampleRange(0,10),IqSampleRange(1,9).withContextMs(1000,10,250))
+        assertTrue(runCatching{copyIqRange(data.inputStream(),java.io.ByteArrayOutputStream(),IqSampleRange(1,100),2){}}.isFailure)
+    }
+
+    @Test fun importSigmfPairsEntriesInEitherOrderAndKeepsOneCopy() {
+        val dir=java.nio.file.Files.createTempDirectory("kat-sigmf-read").toFile()
+        val data=byteArrayOf(-128,127,0,1)
+        val meta=sigmfMetadata(java.io.File("test.cs8"),IqFormat.CS8,IqSpec(2000000,433670000,433920000),1700000000000,false)
+        fun archive(stem:String):ByteArray {
+            val out=java.io.ByteArrayOutputStream()
+            java.util.zip.ZipOutputStream(out).use { zip ->
+                for ((name,bytes) in listOf("notes.txt" to byteArrayOf(0),"sub/bench_rx433920000Hz.sigmf-data" to data,stem+".sigmf-meta" to meta.toByteArray())) {
+                    zip.putNextEntry(java.util.zip.ZipEntry(name));zip.write(bytes);zip.closeEntry()
+                }
+            }
+            return out.toByteArray()
+        }
+        try {
+            val zip=archive("sub/bench_rx433920000Hz")
+            val first=importSigmf(zip.inputStream(),dir,1048576){}
+            assertArrayEquals(data,first.readBytes())
+            assertEquals(433920000L,StateFormat.iqSpec(first.name,RadioSettings()).target)
+            assertEquals(first,importSigmf(zip.inputStream(),dir,1048576){})
+            val before=dir.list()!!.toSet()
+            assertTrue(runCatching { importSigmf(archive("different").inputStream(),dir,1048576){} }.isFailure)
+            assertEquals(before,dir.list()!!.toSet())
+        } finally { dir.deleteRecursively() }
+    }
+
+    @Test fun autoIqQuietIntervalRestartsOnStrongBlocks() {
+        val timer=IqQuietTimer(100)
+        assertFalse(timer.update(true,40))
+        assertFalse(timer.update(false,60))
+        assertFalse(timer.update(true,40))
+        assertFalse(timer.update(false,99))
+        assertTrue(timer.update(false,1))
+        assertFalse(timer.update(true,40))
+    }
+
+    @Test fun sigmfExportPreservesSamplesAndUsesActualCenterFrequency() {
+        val dir=java.nio.file.Files.createTempDirectory("kat-sigmf").toFile()
+        try {
+            val file=java.io.File(dir,"bench_433670000Hz_2000000sps_rx433920000Hz_1700000000000.cs8")
+            val data=byteArrayOf(-128,127,0,1)
+            file.writeBytes(data)
+            val output=java.io.ByteArrayOutputStream()
+            exportSigmf(file,output,RadioSettings())
+            java.util.zip.ZipInputStream(output.toByteArray().inputStream()).use { zip ->
+                assertEquals(file.nameWithoutExtension+".sigmf-meta",zip.nextEntry.name)
+                val meta=com.google.gson.JsonParser.parseString(zip.readBytes().toString(Charsets.UTF_8)).asJsonObject
+                assertEquals("ci8",meta["global"].asJsonObject["core:datatype"].asString)
+                assertEquals(433670000L,meta["captures"].asJsonArray[0].asJsonObject["core:frequency"].asLong)
+                assertEquals(file.nameWithoutExtension+".sigmf-data",zip.nextEntry.name)
+                assertArrayEquals(data,zip.readBytes())
+                assertNull(zip.nextEntry)
+            }
+        } finally { dir.deleteRecursively() }
+    }
+
+    @Test fun preRollWrapAndTriggerScale() {
+        val history=IqHistory(8)
+        history.append(byteArrayOf(0,1,2,3,4,5),6)
+        history.append(byteArrayOf(6,7,8,9),4)
+        val out=java.io.ByteArrayOutputStream()
+        history.replay { data,n -> out.write(data,0,n) }
+        assertArrayEquals(byteArrayOf(2,3,4,5,6,7,8,9),out.toByteArray())
+        assertEquals(-6.0206,iqPeakDb(ByteArray(128){64},128,false),0.001)
+        assertEquals(-120.0,iqPeakDb(ByteArray(128),128,false),0.001)
+        history.clear()
+        assertEquals(0,history.size)
+    }
+
+    @Test fun streamRecordingMatchesExportAcrossUsbReadBoundaries() {
+        val bytes = ByteArray(70002) { (it % 256).toByte() }
+        for (native in listOf(IqFormat.CS8, IqFormat.CU8)) {
+            for (setting in RecordingFormat.entries) {
+                val target = setting.resolve(native)
+                val expected = java.io.ByteArrayOutputStream()
+                bytes.inputStream().exportIq(native, target, expected)
+                val output = java.io.ByteArrayOutputStream()
+                val writer = UsbIqWriter(native, target)
+                var offset = 0
+                for (count in listOf(1, 0, 1, 65535, 4465)) {
+                    val length = writer.outputBytes(count)
+                    val before = output.size()
+                    writer.write(bytes.copyOfRange(offset, offset + count), count, output)
+                    assertEquals(length, (output.size() - before).toLong())
+                    offset += count
+                }
+                assertArrayEquals(expected.toByteArray(), output.toByteArray())
+            }
+        }
+    }
+
+    @Test fun unsignedIqExportPreservesHalfStepCenterAndPairOrder() {
+        val original = byteArrayOf(0, 127, 128.toByte(), 255.toByte())
+        fun convert(target: IqFormat): ByteBuffer {
+            val out = java.io.ByteArrayOutputStream()
+            original.inputStream().exportIq(IqFormat.CU8, target, out)
+            return ByteBuffer.wrap(out.toByteArray()).order(ByteOrder.LITTLE_ENDIAN)
+        }
+        val integers = convert(IqFormat.CS16)
+        val floats = convert(IqFormat.CF32)
+        for (expected in listOf(-32640, -128, 128, 32640)) {
+            assertEquals(expected, integers.short.toInt())
+            assertEquals(expected / 32768f, floats.float, 0f)
+        }
+    }
+
+    @Test fun iqExportRejectsTruncatedFinalPair() {
+        val failure = runCatching {
+            ByteArray(32769).inputStream().exportIq(IqFormat.CS8, IqFormat.CF32, java.io.ByteArrayOutputStream())
+        }.exceptionOrNull()
+        assertTrue(failure is IllegalArgumentException)
+    }
+
     @Test fun independentHopTimerRotatesWithNoIqAndDoesNotAddCallbackTimeToDwell()=kotlinx.coroutines.runBlocking{
         var now=0L
         val seen=mutableListOf<Pair<Long,Long>>()

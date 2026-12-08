@@ -63,7 +63,9 @@ arising from use of this software.
 - **Frequency hopping** — a fixed time on each frequency (Flipper's hopper list by default), which
   does not wait for a signal to end.
 - **IQ recording and analysis** — record raw CS8 (HackRF) or CU8 (RTL-SDR) IQ at one frequency (with
-  a storage quota), and analyze CS8 or CU8 recordings later, from the phone or from KAT on a computer.
+  a storage quota), and analyze CS8/C8, CU8, signed little-endian C16/CS16, or little-endian CF32 files in Archive.
+  For raw files without frequency or sample rate in the filename, set the receiver frequency and sample
+  rate to the recording settings before analysis.
 - **Import and export** — KAT `.fob` files (every saved pulse, readable by desktop KAT), Flipper RAW
   `.sub` files, JSON, whole sessions, and KAT's `config.ini` (its radio, hopping and history
   settings).

@@ -20,7 +20,8 @@ import java.io.File
 import java.util.Locale
 import kotlin.math.abs
 
-@Composable internal fun RecordingBudget(rate:Int,quota:Int,written:Long,active:Boolean){
+@Composable internal fun RecordingBudget(rate:Int,quota:Int,written:Long,recording:String,format:RecordingFormat){
+    val active=recording.isNotBlank()
     val context=LocalContext.current
     val available by produceState<Long?>(null,rate,quota,active){
         do{
@@ -32,17 +33,22 @@ import kotlin.math.abs
             if(active)delay(2500)
         }while(active)
     }
-    val speed=rate*2L
+    val speed=rate.toLong()*format.resolve(IqFormat.CS8).bytesPerPair
     if(speed>0)available?.let{bytes->
         val seconds=bytes/speed;val elapsed=written/speed
         Text(String.format(Locale.US,"IQ  %.1f MB/s   ·   ~%d:%02d available",speed/1e6,seconds/60,seconds%60),fontFamily=MeterFont,fontSize=11.sp,color=Dim)
-        if(active)Text(String.format(Locale.US,"REC  %02d:%02d   ·   %.1f MB",elapsed/60,elapsed%60,written/1e6),fontFamily=MeterFont,color=Cyan)
+        if(active)Text(String.format(Locale.US,"REC .%s  %02d:%02d   ·   %.1f MB",recording.substringAfterLast('.'),elapsed/60,elapsed%60,written/1e6),fontFamily=MeterFont,color=Cyan)
     }
 }
 
 @Composable internal fun CompareView(first:String,second:String,close:()->Unit){
     val pair by produceState<Pair<Capture,Capture>?>(null,first,second){
-        value=withContext(Dispatchers.IO){val a=Hub.library?.get(first);val b=Hub.library?.get(second);if(a!=null&&b!=null)a to b else null}
+        val recordings=withContext(Dispatchers.IO){
+            val a=Hub.library?.get(first)
+            val b=Hub.library?.get(second)
+            if(a!=null && b!=null)a to b else null
+        }
+        withContext(Dispatchers.Main.immediate){value=recordings}
     }
     AlertDialog(onDismissRequest=close,title={Text("Compare recordings")},text={Column(verticalArrangement=Arrangement.spacedBy(12.dp)){
         val samples=pair
@@ -72,7 +78,7 @@ import kotlin.math.abs
     val marks by produceState(emptyList<LibraryRow>(),collection,page){value=withContext(Dispatchers.IO){Hub.library?.timeline(collection,page).orEmpty()}}
     if(marks.isEmpty())return
     val shown=marks.take(50)
-    val duration=(result.bytes*500.0/result.rate).coerceAtLeast(1.0)
+    val duration=(result.durationSeconds*1000.0).coerceAtLeast(1.0)
     val ink=Cyan
     Text("Detection timeline · approximate times",style=MaterialTheme.typography.titleMedium)
     Canvas(Modifier.fillMaxWidth().height(52.dp).background(Bg).pointerInput(shown,duration){

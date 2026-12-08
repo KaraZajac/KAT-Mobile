@@ -53,6 +53,20 @@ private fun shortDateTime(ms:Long)=SimpleDateFormat("dd.MM. · HH:mm",Locale.get
 private fun size(bytes:Long)=when{bytes>=1024*1024->"%.1f MB".format(bytes/1048576.0);bytes>=1024->"%.0f KB".format(bytes/1024.0);else->"$bytes B"}
 
 class MainActivity:ComponentActivity(){
+    private var incomingZip by mutableStateOf<android.net.Uri?>(null)
+    private fun acceptZip(intent:Intent) {
+        val uri=when(intent.action){
+            Intent.ACTION_VIEW -> intent.data
+            Intent.ACTION_SEND -> androidx.core.content.IntentCompat.getParcelableExtra(intent,Intent.EXTRA_STREAM,android.net.Uri::class.java)
+            else -> null
+        } ?: return
+        if(uri.scheme=="content" && uri.authority!=null) incomingZip=uri
+    }
+    override fun onNewIntent(intent:Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        acceptZip(intent)
+    }
     private val permissionAction="app.katmobile.USB_PERMISSION"
     private val txPermissionAction="app.katmobile.USB_PERMISSION_TX"
     private val probePermissionAction="app.katmobile.USB_PERMISSION_PROBE"
@@ -79,7 +93,9 @@ class MainActivity:ComponentActivity(){
         val filter=IntentFilter().apply{addAction(permissionAction);addAction(txPermissionAction);addAction(probePermissionAction)}
         androidx.core.content.ContextCompat.registerReceiver(this,receiver,filter,androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
         // The saved session is read off the main thread (Hub.startLoad); nothing can change it until it is in.
-        setContent{InstrumentTheme{val opening by Hub.loading.collectAsStateWithLifecycle();if(opening)Opening() else App(::startRadio,::startDevice,deviceChoices,{deviceChoices.value=emptyList()},::startTransmit,::startProbe,::choosePocket)}}
+        if(savedInstanceState==null) acceptZip(intent)
+        else incomingZip=savedInstanceState.getString("incomingZip")?.let(android.net.Uri::parse)
+        setContent{InstrumentTheme{val opening by Hub.loading.collectAsStateWithLifecycle();if(opening)Opening() else App(::startRadio,::startDevice,deviceChoices,{deviceChoices.value=emptyList()},::startTransmit,::startProbe,::choosePocket,incomingZip,{incomingZip=null})}}
         if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED)notifications.launch(android.Manifest.permission.POST_NOTIFICATIONS)
     }
     private fun startRadio(){
@@ -128,6 +144,7 @@ class MainActivity:ComponentActivity(){
             else manager.requestPermission(device,PendingIntent.getBroadcast(this,6,Intent(probePermissionAction).setPackage(packageName).putExtra(UsbManager.EXTRA_DEVICE,device),PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
         }catch(e:Exception){Hub.notice.value=e.message?:"USB is unavailable"}
     }
+    override fun onSaveInstanceState(out:Bundle){super.onSaveInstanceState(out);out.putString("incomingZip",incomingZip?.toString())}
     override fun onDestroy(){PocketBle.stop();unregisterReceiver(receiver);super.onDestroy()}
     override fun onStop(){super.onStop();Hub.persist()}
 }
@@ -147,7 +164,8 @@ class MainActivity:ComponentActivity(){
     dismissDevices:()->Unit,
     transmit:(Hub.TxRequest)->Unit,
     probeFlipper:()->Unit,
-    choosePocket:()->Unit
+    choosePocket:()->Unit,
+    incomingZip:android.net.Uri?, dismissZip:()->Unit
 ){
     val pocketActive by PocketBle.active.collectAsStateWithLifecycle()
     val pocketChoice by PocketBle.selected.collectAsStateWithLifecycle()
@@ -200,6 +218,49 @@ class MainActivity:ComponentActivity(){
     LaunchedEffect(Unit){Hub.detections.collect{isNew->val a=alerts.value;if(!a.unique||isNew)alertSignal(context,a)}}
     if(quick)AlertDialog(onDismissRequest={quick=false},title={Text("Display & alerts")},text={Column(Modifier.verticalScroll(rememberScrollState())){AppearanceControls()}},confirmButton={TextButton(onClick={quick=false}){Text("Done")}})
     var tab by rememberSaveable{mutableIntStateOf(0)}
+    val iqReport by Hub.openedIqReport.collectAsStateWithLifecycle()
+    iqReport?.let { key ->
+        val report=remember(key){AnalysisHistory.read(context,android.net.Uri.parse(key))}
+        LaunchedEffect(key){tab=2}
+        report?.let { AnalysisView(it,key){Hub.openedIqReport.value=null} }
+    }
+    incomingZip?.let { uri ->
+        AlertDialog(onDismissRequest=dismissZip,title={Text("Open SigMF recording")},text={
+            Text(if(status.running || offline) "Stop the current reception or analysis, then open the ZIP again." else "Import the IQ recording into Archive and analyze it on this phone.")
+        },confirmButton={TextButton(enabled=!status.running && !offline,onClick={
+            dismissZip();tab=2
+            runCatching{Hub.analyze(context,uri,true)}.onFailure{Hub.notice.value=it.message ?: "Could not open ZIP"}
+        }){Text("Analyze ZIP")}},dismissButton={TextButton(onClick=dismissZip){Text("Cancel")}})
+    }
+    val finishedIq by Hub.finishedIq.collectAsStateWithLifecycle()
+    var shareRecording by rememberSaveable { mutableStateOf(false) }
+    var recordingSheet by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingAnalysis by rememberSaveable { mutableStateOf<String?>(null) }
+    var seenIq by rememberSaveable { mutableStateOf(Hub.finishedIq.value?.path) }
+    LaunchedEffect(finishedIq) {
+        val path = finishedIq?.path
+        if (path != null && seenIq != path && !s.iqAuto) {
+            seenIq = path
+            shareRecording = false
+            recordingSheet = path
+        }
+    }
+    LaunchedEffect(pendingAnalysis, status.running) {
+        val path = pendingAnalysis
+        if (path != null && !status.running) {
+            pendingAnalysis = null
+            tab = 2
+            runCatching { Hub.analyze(context, android.net.Uri.fromFile(File(path))) }
+                .onFailure { Hub.notice.value = it.message ?: "Analysis failed" }
+        }
+    }
+    recordingSheet?.let { path ->
+        RecordingActions(File(path), status.running, offline, shareRecording, { recordingSheet = null }) {
+            recordingSheet = null
+            pendingAnalysis = path
+            if (status.running) RadioService.action(context, "STOP")
+        }
+    }
     var bluetooth by rememberSaveable { mutableStateOf(false) }
     var longRxListening by rememberSaveable { mutableStateOf<Boolean?>(null) }
     var longRxSetup by remember { mutableStateOf(false) }
@@ -338,6 +399,17 @@ class MainActivity:ComponentActivity(){
     val import=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->if(uri!=null)scope.launch{
         importBusy=true
         try{
+            val fromSignals=tab==1
+            val name=withContext(Dispatchers.IO){Hub.iqDocumentName(context,uri)}
+            if(fromSignals && (IqFormat.fromName(name)!=null || withContext(Dispatchers.IO){Hub.isIqZip(context,uri,name)})){
+                runCatching { context.contentResolver.takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+                Hub.analyze(context,uri,openReport=true)
+                return@launch
+            }
+            fun showCapture(c:Capture){
+                Hub.importCapture(c)
+                if(fromSignals) selected=c
+            }
             val text=withContext(Dispatchers.IO){context.contentResolver.openInputStream(uri)!!.use{input->
                 val out=java.io.ByteArrayOutputStream();val buffer=ByteArray(8192)
                 // As large as a saved session may be (StateFormat.decode): the app's own big session exports failed to import at 4 MB.
@@ -345,10 +417,11 @@ class MainActivity:ComponentActivity(){
                 out.toString("UTF-8")
             }}
             when{
-                text.trimStart().startsWith("{")->if(com.google.gson.JsonParser.parseString(text).asJsonObject.has("captures"))sessionImport=StateFormat.decode(text)else Hub.importCapture(StateFormat.importFob(text))
-                text.contains("Filetype: Flipper")->Hub.importCapture(StateFormat.importRawSub(text))
-                else->Hub.configure(StateFormat.ini(text,s))
-            };if(sessionImport==null)Hub.notice.value="Import complete"
+                text.trimStart().startsWith("{")->if(com.google.gson.JsonParser.parseString(text).asJsonObject.has("captures"))sessionImport=StateFormat.decode(text)else showCapture(StateFormat.importFob(text))
+                text.contains("Filetype: Flipper")->showCapture(StateFormat.importRawSub(text))
+                !fromSignals || name.endsWith(".ini",true)->Hub.configure(StateFormat.ini(text,s))
+                else->error("Choose a RAW .sub, FOB, IQ recording or SigMF ZIP")
+            };if(sessionImport==null && (!fromSignals || selected==null))Hub.notice.value="Import complete"
         }catch(e:Exception){Hub.notice.value=e.message?:"Import failed"}finally{importBusy=false}
     }}
     fun exportCapture(c:Capture,format:String){try{exportData=captureBytes(c,format);exportWhat="$format:${c.id}";export.launch("KAT_${c.heardFrequency}_${c.id.take(8)}.$format")}catch(e:Exception){Hub.notice.value=e.message?:"Export failed"}}
@@ -393,7 +466,7 @@ class MainActivity:ComponentActivity(){
     var dualModeMenu by remember { mutableStateOf(false) }
     val dualMode by PocketBle.dualMode.collectAsStateWithLifecycle()
     val dualAvailable by PocketBle.dualAvailable.collectAsStateWithLifecycle()
-    val canTune=!(status.running && bluetooth && dualMode!=0) && !offline&&!status.transmitting&&(!status.running||pocketTuning||(!s.hopping&&status.radioKind!=RadioKind.FLIPPER&&status.recording.isBlank()))
+    val canTune=!(status.running && bluetooth && dualMode!=0) && !offline&&!status.transmitting&&(!status.running||pocketTuning||(!s.hopping&&!status.iqArmed&&status.radioKind!=RadioKind.FLIPPER&&status.recording.isBlank()))
     fun tuneTo(hz:Long){
         if(!canTune || hz !in 1_000_000L..6_000_000_000L) return
         if(pocketTuning && !PocketBle.validRx(hz)){
@@ -426,6 +499,7 @@ class MainActivity:ComponentActivity(){
         try{Hub.restore(sessionImport!!);Hub.notice.value="Import complete"}catch(e:Exception){Hub.notice.value=e.message?:"The session was not imported"};sessionImport=null}){Text("Import")}},dismissButton={TextButton(onClick={sessionImport=null}){Text("Cancel")}})
     if(selected!=null){val c=captures.firstOrNull{it.id==selected?.id}?:selected!!;AlertDialog(onDismissRequest={selected=null},title={Text("Signal details",fontFamily=MeterFont)},text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)){
         Text("${captureChannel(c)} · ${c.modulation}\n${c.protocol} · ${captureSource(c)}",color=Cyan)
+        SignalHistory(c)
         Text("Received: ${dateTime(c.time)}",color=Dim,fontSize=12.sp)
         if(c.pairedLampPreview()!=null){
             val ready=pocketChoice!=null && PocketBle.standalone && (btReady || (pocketActive && status.running))
@@ -497,7 +571,14 @@ class MainActivity:ComponentActivity(){
                     Text(if(pocketActive && pocketTuning)"KAT Pocket Remote · AM" else if(pocketActive)"Pocket Bluetooth · Princeton LED · 433.920 MHz" else if(status.running)status.device+"   ·   "+size(status.bytesPerSecond)+"/s" else radioSummary,color=Dim,fontFamily=MeterFont,fontSize=11.sp)
                     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
                         Button(onClick={if(status.running)stopReceiver() else start()},enabled=!offline&&!status.transmitting){Icon(if(status.running)Icons.Outlined.Stop else Icons.Outlined.PlayArrow,null);Text(if(pocketActive||status.running)"Stop RX"else"Start RX")}
-                        OutlinedButton(onClick={RadioService.action(context,"RECORD")},enabled=status.running&&status.radioKind!=RadioKind.FLIPPER){Icon(if(status.recording.isNotBlank())Icons.Outlined.StopCircle else Icons.Outlined.FiberManualRecord,null);Text(if(status.recording.isNotBlank())"Stop IQ"else"Record IQ")}
+                        OutlinedButton(onClick={RadioService.action(context,"RECORD")},enabled=status.running&&status.radioKind!=RadioKind.FLIPPER){Icon(if(status.recording.isNotBlank())Icons.Outlined.StopCircle else Icons.Outlined.FiberManualRecord,null);Text(if(status.iqArmed)"Disarm Auto IQ" else if(status.recording.isNotBlank())"Stop IQ" else if(s.iqAuto)"Arm Auto IQ" else "Record IQ")}
+                    }
+                    finishedIq?.takeIf { it.exists() && status.recording.isBlank() }?.let { file ->
+                        TextButton(onClick = { shareRecording = false; recordingSheet = file.path }) { Text("Last IQ recording") }
+                    }
+                    if(status.iqArmed) Text(if(status.recording.isBlank()) "Armed · waiting for peak ≥ ${s.iqTriggerDb} dBFS" else "Auto IQ · recording above threshold",color=Cyan)
+                    if(status.iqArmed) status.iqPeakDbfs?.let { peak ->
+                        Text("Peak %.1f dBFS · threshold %d dBFS".format(Locale.US,peak,s.iqTriggerDb),color=Dim,fontFamily=MeterFont,fontSize=12.sp)
                     }
                     if(s.hopping)Text(if(status.running)"HOP ${status.hopIndex}/${status.hopTotal} · ${s.hopDwellMs} ms · ${status.hopSwitches} switches"else"HOP ready · ${s.hopDwellMs} ms per frequency",color=Green,fontFamily=MeterFont,fontSize=12.sp)
                     if(!status.running&&!offline){
@@ -509,7 +590,7 @@ class MainActivity:ComponentActivity(){
                             TextButton(onClick={refreshRadios()}){Text("Refresh USB")}
                         }
                     }else Text(status.message,color=Dim,fontSize=12.sp)
-                    if(status.radioKind!=RadioKind.FLIPPER)RecordingBudget(if(status.running)status.activeSampleRate else s.sampleRate,s.recordingQuotaMb,status.recordingBytes,status.recording.isNotBlank())
+                    if(status.radioKind!=RadioKind.FLIPPER)RecordingBudget(if(status.running)status.activeSampleRate else s.sampleRate,s.recordingQuotaMb,status.recordingBytes,status.recording,s.iqRecordingFormat)
                 }}
                 item{Frame("SIGNAL / SPECTRUM"){if(status.running&&status.radioKind==RadioKind.FLIPPER){
                     latestReception?.let{c->ResizePlot("Pulses",look.height,80,320,{update(look.copy(height=it))}){m->PulsePlot(c,m)}}?:Text("Waiting for pulses",color=Dim)
@@ -642,7 +723,7 @@ class MainActivity:ComponentActivity(){
                 if(status.running||offline)Text(if(status.running)"● RX active · history updates automatically"else"● IQ analysis · history updates automatically",color=Green,fontSize=12.sp,modifier=Modifier.padding(bottom=8.dp))
                 if(protocolFilter!=null)TextButton(onClick={protocolFilter=null}){Icon(Icons.Outlined.ArrowBack,null);Spacer(Modifier.width(6.dp));Text("All protocols")}
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){Text(protocolFilter?:"Signals",fontSize=23.sp,fontWeight=FontWeight.Bold,maxLines=2,overflow=TextOverflow.Ellipsis,modifier=Modifier.weight(1f));IconButton(onClick={Hub.undo()}){Icon(Icons.Outlined.Undo,"Undo deletion")};IconButton(onClick={clear=true},enabled=captures.isNotEmpty()){Icon(Icons.Outlined.DeleteSweep,"Clear history")}}
-                Row{TextButton(onClick={import.launch(arrayOf("*/*"))},enabled=!importBusy&&!status.running){Text("Import RAW / FOB")};TextButton(onClick={exportData=StateFormat.gson.toJson(Saved(s,captures.filter { it.edgePreview==null })).toByteArray();exportWhat="session";export.launch("KAT-session.json")}){Text("Export recent session")}}
+                Row{TextButton(onClick={import.launch(arrayOf("*/*"))},enabled=!importBusy&&!status.running&&!offline){Text("Import signal or IQ")};TextButton(onClick={exportData=StateFormat.gson.toJson(Saved(s,captures.filter { it.edgePreview==null })).toByteArray();exportWhat="session";export.launch("KAT-session.json")}){Text("Export recent session")}}
                 if(protocolFilter==null){
                     OutlinedTextField(protocolSearch,{protocolSearch=it},label={Text("Search protocols")},leadingIcon={Icon(Icons.Outlined.Search,null)},trailingIcon={if(protocolSearch.isNotEmpty())IconButton(onClick={protocolSearch=""}){Icon(Icons.Outlined.Close,"Clear search")}},singleLine=true,modifier=Modifier.fillMaxWidth().padding(bottom=12.dp))
                 }
@@ -657,7 +738,7 @@ class MainActivity:ComponentActivity(){
                 },kind)
 
             }
-            2->Archive(status)
+            2->Archive(status) { file, share -> shareRecording = share; recordingSheet = file.path }
             4->AboutPage()
             3->Settings(s,status.running||offline,{import.launch(arrayOf("*/*"))},probeFlipper){quick=true}
         } } }
@@ -710,6 +791,7 @@ internal fun captureChannel(c:Capture):String{
         if(c==null){
             Text(if(running||offline)"Waiting for a new signal…"else"Start reception for live monitoring",color=Dim,fontSize=12.sp)
         }else{
+            CommandName(c)
             Text(c.protocol,color=signalColor(c.protocol),fontSize=21.sp,fontWeight=FontWeight.Bold,maxLines=2,overflow=TextOverflow.Ellipsis)
             c.recentPeakDbm?.let { Text("Recent RF peak  $it dBm",color=Cyan,fontFamily=MeterFont,fontSize=12.sp) }
             Text("${captureChannel(c)} · ${c.modulation} · ${time(c.time)}",color=Cyan,fontFamily=MeterFont,fontSize=12.sp)
@@ -751,6 +833,7 @@ internal fun captureChannel(c:Capture):String{
                 Text(c.protocol+"  ·  "+time(c.time),color=signalColor(c.protocol),fontWeight=FontWeight.Medium,fontSize=(font-1).coerceIn(11,16).sp,maxLines=1,overflow=TextOverflow.Ellipsis,modifier=Modifier.weight(1f))
                 Icon(Icons.Outlined.ChevronRight,null,tint=Dim,modifier=Modifier.size(18.dp))
             }
+            CommandName(c)
             Text("${captureChannel(c)} · ${c.modulation} · ${c.pulses.size} pulses",color=Cyan,fontFamily=MeterFont,fontSize=11.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
             Text("${captureSource(c)} · ${"%.1f".format(c.durationUs/1000.0)} ms · ×${c.repeats}",color=Dim,fontSize=10.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
         }
@@ -827,6 +910,33 @@ internal fun captureChannel(c:Capture):String{
             Text("Choose AM or FM for SDR reception. Flipper receives AM/OOK.",color=Dim,fontSize=12.sp)
             OutlinedButton(onClick={catalog=true}){Text("View supported protocols")}
         }}
+        if(matches("IQ RECORDING format original c16 cf32 quota storage sigmf zip share export auto peak threshold pre-roll name"))item{Frame("IQ RECORDING"){
+            Choice("Recording format",edit.iqRecordingFormat.label,RecordingFormat.entries.map { it.label },!running){ label ->
+                edit = edit.copy(iqRecordingFormat = RecordingFormat.entries.first { it.label == label })
+                if (look.auto) runCatching { Hub.configure(edit.copy(frequency=RadioSettings.mhz(frequency))) }
+                    .onFailure { Hub.notice.value = it.message ?: "Check settings" }
+            }
+            Text(when(edit.iqRecordingFormat) {
+                RecordingFormat.ORIGINAL -> "Record IQ saves the native I/Q samples in a .cs8 file from HackRF or a .cu8 file from RTL-SDR."
+                RecordingFormat.C16 -> "Signed 16-bit I/Q · twice the storage of Original."
+                RecordingFormat.CF32 -> "32-bit floating-point I/Q · four times the storage of Original."
+            },color=Dim,fontSize=12.sp)
+            Choice("Pre-roll (seconds)",edit.iqPreSeconds.toString(),(0..5).map { it.toString() },!running){edit=edit.copy(iqPreSeconds=it.toInt())}
+            val hackSeconds=preRollBytes(edit.iqPreSeconds,edit.sampleRate)/(2.0*edit.sampleRate)
+            val rtlSeconds=preRollBytes(edit.iqPreSeconds,edit.rtlSampleRate)/(2.0*edit.rtlSampleRate)
+            Text("Available at selected rates: %.2f s HackRF / %.2f s RTL-SDR (16 MiB limit).".format(Locale.US,hackSeconds,rtlSeconds),color=Dim,fontSize=12.sp)
+            Toggle("Use SigMF ZIP for Export and Share",edit.iqZipForTransfer,!running){edit=edit.copy(iqZipForTransfer=it)}
+            Text("Create a ZIP when you export or share. Archive keeps the original for analysis.",color=Dim,fontSize=12.sp)
+            Toggle("Save SigMF metadata beside recordings",edit.iqSaveSigmf,!running){edit=edit.copy(iqSaveSigmf=it)}
+            Toggle("Auto IQ · peak trigger",edit.iqAuto,!running){edit=edit.copy(iqAuto=it)}
+            if(edit.iqAuto){
+                Text("Set the frequency on the receiver screen, start RX, then arm Auto IQ. A peak at or above your threshold starts a file.",color=Dim,fontSize=12.sp)
+                Choice("Peak threshold (dBFS)",edit.iqTriggerDb.toString(),(-60..0).step(3).map{it.toString()},!running){edit=edit.copy(iqTriggerDb=it.toInt())}
+                Choice("Quiet time to close (ms)",edit.iqQuietMs.toString(),listOf("100","250","500","1000","2000","3000"),!running){edit=edit.copy(iqQuietMs=it.toInt())}
+            }
+            OutlinedTextField(edit.iqPrefix,{ if(it.length<=24 && it.all { c -> c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9' || c=='-' }) edit=edit.copy(iqPrefix=it) },enabled=!running,singleLine=true,label={Text("Filename prefix")})
+            NumberField("IQ quota (MB)",edit.recordingQuotaMb,!running){edit=edit.copy(recordingQuotaMb=it)}
+        }}
         if(matches("RADIO frequency gain lna vga amp sample rate bandwidth demodulation"))item{Frame("RADIO"){OutlinedTextField(frequency,{frequency=it},label={Text("Frequency (MHz)")},enabled=!running,singleLine=true,modifier=Modifier.fillMaxWidth());Choice("Sample rate",edit.sampleRate.toString(),listOf(2_000_000,4_000_000,8_000_000,10_000_000,16_000_000,20_000_000).map{it.toString()},!running){value->val rate=value.toInt();edit=edit.copy(sampleRate=rate,bandwidth=edit.bandwidth.coerceAtMost(Wire.bandwidths.last{it<=rate}))};Choice("LNA gain (dB)",edit.lna.toString(),(0..40 step 8).map{it.toString()},!running){edit=edit.copy(lna=it.toInt())};Choice("VGA gain (dB)",edit.vga.toString(),(0..62 step 2).map{it.toString()},!running){edit=edit.copy(vga=it.toInt())};Toggle("RF amplifier (AMP)",edit.amp,!running){edit=edit.copy(amp=it)};Choice("Filter bandwidth",edit.bandwidth.toString(),Wire.bandwidths.filter{it<=edit.sampleRate}.map{it.toString()},!running){edit=edit.copy(bandwidth=it.toInt())};Choice("Demodulation",edit.modulation,listOf("AM","FM"),!running){edit=edit.copy(modulation=it)}}}
         if(matches("RTL-SDR (RX ONLY) gain ppm bias tee rate"))item{Frame("RTL-SDR (RX ONLY)",Modifier.testTag("rtlsdr-settings")){
             Choice("RTL-SDR sample rate",edit.rtlSampleRate.toString(),RtlSdrUsb.SAMPLE_RATES.map{it.toString()},!running){edit=edit.copy(rtlSampleRate=it.toInt())}
@@ -855,7 +965,7 @@ internal fun captureChannel(c:Capture):String{
         if(matches("TRANSMIT "))item{Frame("TRANSMIT"){Choice("TX power",txPowerLabel(edit.txVga,edit.txAmp),TX_POWER_STEPS.map{(g,a)->txPowerLabel(g,a)},!running){label->TX_POWER_STEPS.firstOrNull{(g,a)->txPowerLabel(g,a)==label}?.let{(g,a)->edit=edit.copy(txVga=g,txAmp=a)}};Text("Replay, Send next code and the car and gate buttons (in a signal's details) transmit through the HackRF with this TX gain and RF amplifier, as desktop KAT does. Receiving pauses for a transmission. Transmit only to systems you own or may test.",color=Dim,fontSize=11.sp)}}
         if(matches("FREQUENCY HOPPING dwell interval frequencies"))item{Frame("FREQUENCY HOPPING"){Toggle("Hop",edit.hopping,!running){edit=edit.copy(hopping=it)};OutlinedTextField(edit.hopFrequencies,{edit=edit.copy(hopFrequencies=it)},label={Text("Frequencies in MHz, separated by commas")},enabled=!running,modifier=Modifier.fillMaxWidth());NumberField("Time per frequency (ms)",edit.hopDwellMs,!running){edit=edit.copy(hopDwellMs=it)};Text("Hop continuously cycles through the list at the set interval, without waiting for a signal to end. A transmission crossing a hop may be incomplete. IQ recording uses one fixed frequency.",color=Dim,fontSize=11.sp)}}
         if(matches("SIGNAL / DETECTION "))item{Frame("SIGNAL / DETECTION"){Text("Original KAT DSP: carrier detection, channel filtering, adaptive AM/FM thresholds and pulse extraction. Bursts close after 80 ms of silence. Legacy manual detector settings do not control this pipeline.",color=Dim,fontSize=12.sp);Toggle("Show unknown signals",edit.showUnknown,!running){edit=edit.copy(showUnknown=it)};Toggle("Merge duplicates",edit.ignoreDuplicates,!running){edit=edit.copy(ignoreDuplicates=it)}}}
-        if(matches("SESSION / ARCHIVE maximum quota session raw export font size keep screen on"))item{Frame("SESSION / ARCHIVE"){NumberField("Recent session limit",edit.maxCaptures,!running){edit=edit.copy(maxCaptures=it)};NumberField("IQ quota (MB)",edit.recordingQuotaMb,!running){edit=edit.copy(recordingQuotaMb=it)};Toggle("Save session automatically",edit.autosave,!running){edit=edit.copy(autosave=it)};Toggle("Include RAW pulses in JSON export",edit.includeRaw,!running){edit=edit.copy(includeRaw=it)};Toggle("Keep screen on",edit.keepScreen,!running){edit=edit.copy(keepScreen=it)};NumberField("Signal text size",edit.fontSize,!running){edit=edit.copy(fontSize=it)}}}
+        if(matches("SESSION / ARCHIVE maximum quota session raw export font size keep screen on"))item{Frame("SESSION / ARCHIVE"){NumberField("Recent session limit",edit.maxCaptures,!running){edit=edit.copy(maxCaptures=it)};Toggle("Save session automatically",edit.autosave,!running){edit=edit.copy(autosave=it)};Toggle("Include RAW pulses in JSON export",edit.includeRaw,!running){edit=edit.copy(includeRaw=it)};Toggle("Keep screen on",edit.keepScreen,!running){edit=edit.copy(keepScreen=it)};NumberField("Signal text size",edit.fontSize,!running){edit=edit.copy(fontSize=it)}}}
         item{Toggle("Auto-save radio settings",look.auto,true){update(look.copy(auto=it))};Button(onClick=::save,enabled=!running,modifier=Modifier.fillMaxWidth()){Text("Save settings")};Box(Modifier.fillMaxWidth(),contentAlignment=Alignment.Center){TextButton(onClick={reset=true},enabled=!running){Text("Restore defaults",color=MaterialTheme.colorScheme.error,fontSize=12.sp)}};OutlinedButton(onClick=import,enabled=!running,modifier=Modifier.fillMaxWidth()){Text("Import KAT config.ini / RAW / FOB")};if(running)Text("Stop RX to change settings.",color=Cyan)}
 
     }
@@ -873,6 +983,10 @@ internal fun captureChannel(c:Capture):String{
         ){Text("Explore KAT Mobile on GitHub ↗")};Text("KAT Mobile RX ${BuildConfig.VERSION_NAME}\nReceive core: KAT ${BuildConfig.KAT_CORE}\nRadios: HackRF (RX + TX) · RTL-SDR R820T/R820T2/R828D (RX only) · Flipper Zero (RX + TX, its command line)\nConnections: Android USB Host or Bluetooth with KAT Pocket Remote.",fontSize=12.sp,color=Dim);Text("${NativeDecoder.protocols.size} native KAT receive decoders, plus Nexus/TFA and Rubicson/Solight sensors. A format match does not confirm a manufacturer; not every physical model has been verified.",fontSize=12.sp,color=Dim);Text("KAT's receive core identifies each signal, and KAT's encoders send Replay, Send next code and the car and gate buttons through the HackRF or a Flipper Zero (a signal's details, Transmit). Key recovery is not part of the app. Imported FOB metadata is preserved.",fontSize=12.sp,color=Dim);Text("Long Range Remote RX",fontWeight=FontWeight.Bold)
             Text("Before leaving a receiver on site, use Leave site to verify a new SD event over MQTT. When you return, While you were away shows how many events reached your phone and whether any are still missing.",fontSize=12.sp,color=Dim)
             Text("Sessions use Android Keystore encryption. IQ recordings stay in app-private storage. When you enable Long Range Remote RX, the phone connects to your MQTT broker over TLS for receiver status and reception history.",fontSize=12.sp,color=Dim);Text("KAT source: BSD-3-Clause, © 2026 .kara. Embedded RTL-SDR control driver adapted from rtl-sdr-rs (MPL-2.0). Original license notices are included in the project and APK.",fontSize=11.sp,color=Dim)}}
+        item{Frame("IQ RECORDINGS AND SIGNALS"){
+            Text("Record continuously or arm a peak trigger on the tuned frequency. From Archive, analyze a recording, select a detection and save or share the clip.")
+            Text("In Signals, import a signal or IQ file, name a decoded command and open its reception history to inspect or export one reception.",color=Dim,fontSize=13.sp)
+        }}
         item{Frame("FLIPPER DUAL RX"){
             Text("Use the internal CC1101 and an external module together over Bluetooth. KAT Pocket Remote 0.11 listens on one frequency with AM/OOK on one radio and FM/2-FSK on the other.")
             Text("Tap a trace to inspect both levels. Select Princeton frame to see where a measured LED frame falls on the Flipper timeline. Named Dual events stay on this phone and can be reopened from the Flipper tab.",color=Dim,fontSize=13.sp)
@@ -889,6 +1003,19 @@ internal fun captureChannel(c:Capture):String{
 
 @Composable private fun WhatsNew(close:()->Unit){
     AlertDialog(onDismissRequest=close,title={Text("What's new · ${BuildConfig.VERSION_NAME}")},text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)){
+        Text("1.40.4 · IQ clips and named signals",color=Green,fontWeight=FontWeight.Bold)
+        Text("IQ recording settings",color=Cyan,fontWeight=FontWeight.Bold)
+        Text("Keep the receiver’s native format (.cs8 on HackRF, .cu8 on RTL-SDR), or record C16 or CF32. Set the pre-roll, storage quota and filename prefix. SigMF metadata and ZIP packaging for export or sharing are optional.")
+        Text("Auto IQ",color=Cyan,fontWeight=FontWeight.Bold)
+        Text("Start RX on the frequency you want and arm Auto IQ. Choose the peak threshold that starts a recording and the quiet time that closes it. Each recording gets a timestamp.")
+        Text("Archive, clips and sharing",color=Cyan,fontWeight=FontWeight.Bold)
+        Text("Open a detection on the IQ timeline, choose the padding around it and save that part as a clip. Analyze the clip independently, export it in the original format, C16, CF32 or SigMF ZIP, or share it through Android. Open a received SigMF ZIP directly in KAT Mobile.")
+        Text("Import signal or IQ",color=Cyan,fontWeight=FontWeight.Bold)
+        Text("In Signals, choose a RAW SUB or KAT FOB to inspect its pulses. Select an IQ recording or SigMF ZIP to open the same analysis as Archive.")
+        Text("Individual receptions",color=Cyan,fontWeight=FontWeight.Bold)
+        Text("Show receptions lists new arrivals separately, with timestamps, spacing, pulse counts, duration and peak strength when available. Export one reception as JSON. A stored Princeton waveform can also be saved as RAW SUB or KAT FOB.")
+        Text("Remember label",color=Cyan,fontWeight=FontWeight.Bold)
+        Text("Give an identified command a local name. It appears in Latest received signal, in its details and beside the protocol in the Signals list. Other buttons can have their own names.")
         Text("1.40.3 · Check your receiver before leaving",color=Green,fontWeight=FontWeight.Bold)
         Text("Leave site disconnects Bluetooth and waits for a fresh receiver status. Trigger one new event to see its SD record number and the phone’s network when it arrives over MQTT.")
         Text("While you were away",color=Cyan,fontWeight=FontWeight.Bold)
@@ -997,16 +1124,15 @@ internal fun captureChannel(c:Capture):String{
 @Composable internal fun Toggle(label:String,value:Boolean,enabled:Boolean,change:(Boolean)->Unit){Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){Text(label,modifier=Modifier.weight(1f),fontSize=13.sp);Switch(checked=value,onCheckedChange=change,enabled=enabled)}}
 @Composable private fun NumberField(label:String,value:Int,enabled:Boolean,change:(Int)->Unit){var text by remember(value){mutableStateOf(value.toString())};OutlinedTextField(text,{text=it;it.toIntOrNull()?.let(change)},label={Text(label)},singleLine=true,enabled=enabled,modifier=Modifier.fillMaxWidth())}
 
-@Composable private fun Archive(status:RadioStatus){
+@Composable private fun Archive(status:RadioStatus, openRecording:(File,Boolean)->Unit){
     val context=androidx.compose.ui.platform.LocalContext.current;val scope=rememberCoroutineScope()
     var refresh by remember{mutableIntStateOf(0)}
     var reportKey by rememberSaveable{mutableStateOf<String?>(null)}
-    remember(reportKey){reportKey?.let{AnalysisHistory.read(context,android.net.Uri.parse(it))}}?.let{AnalysisView(it){reportKey=null}}
+    remember(reportKey){reportKey?.let{AnalysisHistory.read(context,android.net.Uri.parse(it))}}?.let{AnalysisView(it,reportKey!!){reportKey=null}}
     val settings by Hub.settings.collectAsStateWithLifecycle()
-    val files=remember(refresh,status.recording){File(context.getExternalFilesDir(null),"recordings").listFiles().orEmpty().filter{it.extension in listOf("cs8","cu8")}.sortedByDescending{it.lastModified()}}
-    // The recording the picker is open for, by path: kept when the activity is recreated meanwhile (it was
-    // lost, and the picked file left empty).
-    var selected by rememberSaveable{mutableStateOf<String?>(null)};var busy by remember{mutableStateOf(false)}
+    val analysisRevision by AnalysisHistory.revision.collectAsStateWithLifecycle()
+    val openIq by Hub.openedIqReport.collectAsStateWithLifecycle()
+    val files=remember(refresh,status.recording,analysisRevision,reportKey,openIq){File(context.getExternalFilesDir(null),"recordings").listFiles().orEmpty().filter{it.isFile && IqFormat.fromName(it.name)!=null}.sortedByDescending{it.lastModified()}}
     val offline by Hub.offlineBusy.collectAsStateWithLifecycle()
     var imported by rememberSaveable{mutableStateOf<String?>(null)}
     val historyRevision by AnalysisHistory.revision.collectAsStateWithLifecycle()
@@ -1017,27 +1143,30 @@ internal fun captureChannel(c:Capture):String{
         AlertDialog(onDismissRequest={pendingDelete=null},containerColor=Panel,
             title={Text("Delete this recording?")},text={Text(target.name+"\n\nThis also removes its saved analysis.")},
             dismissButton={TextButton(onClick={pendingDelete=null}){Text("No")}},
-            confirmButton={TextButton(enabled=!offline&&!busy&&status.recording!=target.name,onClick={
+            confirmButton={TextButton(enabled=!offline&&status.recording!=target.name,onClick={
                 pendingDelete=null
                 if(target.delete()){
                     File(path+".json").delete()
+                    File(target.parentFile,target.nameWithoutExtension+".sigmf-meta").delete()
                     AnalysisHistory.remove(context,android.net.Uri.fromFile(target))
                     refresh++
                 }else Hub.notice.value="Could not delete recording"
             }){Text("Yes, delete",color=MaterialTheme.colorScheme.error)}})
     }
-    val iqImport=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->if(uri!=null)runCatching{Hub.analyze(context,uri);imported=uri.toString()}.onFailure{Hub.notice.value=it.message.orEmpty()}}
-    val export=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")){uri->val file=selected?.let(::File);selected=null;if(uri!=null&&file!=null)scope.launch{busy=true;try{withContext(Dispatchers.IO){context.contentResolver.openOutputStream(uri,"wt")!!.use{out->file.inputStream().use{it.copyTo(out)}}};Hub.notice.value="IQ recording exported"}catch(e:Exception){Hub.notice.value=e.message?:"Export failed"}finally{busy=false}}}
+    val iqImport=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->if(uri!=null)runCatching{
+        runCatching { context.contentResolver.takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+        Hub.analyze(context,uri);imported=uri.toString()
+    }.onFailure{Hub.notice.value=it.message.orEmpty()}}
     LazyColumn(verticalArrangement=Arrangement.spacedBy(12.dp),contentPadding=PaddingValues(bottom=20.dp)){
-        item{Text("IQ archive",fontSize=28.sp,fontWeight=FontWeight.Bold);Text("CS8 / CU8 · raw complex samples",color=Dim,fontSize=12.sp);Row{TextButton(onClick={refresh++}){Text("Refresh")};TextButton(onClick={if(offline)Hub.cancelAnalysis()else iqImport.launch(arrayOf("*/*"))},enabled=!status.running){Text(if(offline)"Cancel analysis"else"Analyze IQ file")}}}
-        if(status.radioKind!=RadioKind.FLIPPER)item{RecordingBudget(if(status.running)status.activeSampleRate else settings.sampleRate,settings.recordingQuotaMb,status.recordingBytes,status.recording.isNotBlank())}
+        item{Text("IQ archive",fontSize=28.sp,fontWeight=FontWeight.Bold);Text("CS8 / CU8 / C16 / CF32 · SigMF ZIP",color=Dim,fontSize=12.sp);Row{TextButton(onClick={refresh++}){Text("Refresh")};TextButton(onClick={if(offline)Hub.cancelAnalysis()else iqImport.launch(arrayOf("*/*"))},enabled=!status.running){Text(if(offline)"Cancel analysis"else"Analyze IQ file")}}}
+        if(status.radioKind!=RadioKind.FLIPPER)item{RecordingBudget(if(status.running)status.activeSampleRate else settings.sampleRate,settings.recordingQuotaMb,status.recordingBytes,status.recording,settings.iqRecordingFormat)}
         if(importedReport!=null)item{OutlinedButton(onClick={reportKey=imported}){Text("View analysis · "+importedReport.name)}}
         if(files.isEmpty())item{EmptyState("No IQ recordings","Enable recording during USB reception.")}
         items(files,key={it.path}){file->val fileUri=android.net.Uri.fromFile(file)
             val saved=remember(file.path,historyRevision,refresh){AnalysisHistory.read(context,fileUri)}
             Frame(file.name,Modifier.testTag("archive-file-"+file.name)){Text(size(file.length()),color=Dim)
             if(saved!=null)OutlinedButton(onClick={reportKey=fileUri.toString()}){Text("View analysis")}
-            Row{TextButton(onClick={runCatching{Hub.analyze(context,android.net.Uri.fromFile(file))}.onFailure{Hub.notice.value=it.message.orEmpty()}},enabled=!status.running&&!offline&&file.name!=status.recording){Text("Analyze")};TextButton(onClick={selected=file.path;export.launch(file.name)},enabled=!busy&&file.name!=status.recording){Text("Export")};TextButton(onClick={pendingDelete=file.path},enabled=!offline&&!busy&&file.name!=status.recording){Text("Delete",color=MaterialTheme.colorScheme.error)}}}}
+            Row{TextButton(onClick={runCatching{Hub.analyze(context,android.net.Uri.fromFile(file))}.onFailure{Hub.notice.value=it.message.orEmpty()}},enabled=!status.running&&!offline&&file.name!=status.recording){Text("Analyze")};TextButton(onClick={openRecording(file,false)},enabled=file.name!=status.recording){Text("Export")};TextButton(onClick={openRecording(file,true)},enabled=file.name!=status.recording){Text("Share")};TextButton(onClick={pendingDelete=file.path},enabled=!offline&&file.name!=status.recording){Text("Delete",color=MaterialTheme.colorScheme.error)}}}}
         item{ActivityLog()}
     }
 }
