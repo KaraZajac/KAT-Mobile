@@ -2,6 +2,15 @@
 
 All notable changes to KAT Mobile are documented here.
 
+## [1.40.4] - Unreleased
+
+- **IQ recording settings** keep the receiver’s native format (.cs8 on HackRF, .cu8 on RTL-SDR) or record C16 or CF32. Set the pre-roll (up to 5 s, from a rolling buffer capped at 16 MiB), the storage quota and the filename prefix. SigMF metadata and ZIP packaging for export or sharing are optional.
+- **Auto IQ** starts a recording when a block reaches the peak threshold (−60 to 0 dBFS) and prepends the buffered pre-roll; the quiet time closes it, and RX stays armed for the next burst. Each recording gets a UTC timestamp.
+- **Archive clips and sharing:** open a detection on the IQ timeline, choose the padding around it and save that part as a clip. Analyze the clip on its own, export it in the original format, C16, CF32 or a SigMF ZIP, or share it through Android. A received SigMF ZIP opens directly in KAT Mobile after you confirm the import.
+- **Import signal or IQ** in Signals opens a RAW SUB or KAT FOB as pulses, and an IQ recording or SigMF ZIP in the same analysis as Archive.
+- **Individual receptions:** Show receptions lists new arrivals separately, with timestamps, spacing, pulse counts, duration and peak strength when available. Export one reception as JSON; a stored Princeton waveform can also be saved as RAW SUB or KAT FOB.
+- **Remember label** gives an identified command a local name, shown in Latest received signal, in its details and beside the protocol in Signals.
+
 ## [1.40.3] - Unreleased
 
 - **Leave site** disconnects the setup Bluetooth link, waits for a fresh Flipper status and verifies a new event read from SD over MQTT. The confirmation includes the event number and the phone’s network at the time of receipt.
