@@ -7,16 +7,48 @@ import android.database.sqlite.SQLiteOpenHelper
 
 internal data class RemotePress(val ledger:String,val seq:Long,val seconds:Long,val hz:Long,val trace:String="",val wave:String="")
 
-internal class RemoteJournal(context:Context): SQLiteOpenHelper(context,"remote-rx.db",null,4) {
+internal data class AwayReview(val ledger:String,val baseline:Long,val latest:Long,val received:Long,val session:Long,val history:Long)
+
+internal class RemoteJournal(context:Context): SQLiteOpenHelper(context,"remote-rx.db",null,5) {
     override fun onCreate(db:SQLiteDatabase) {
-        db.execSQL("CREATE TABLE press(site TEXT, ledger TEXT, seq INTEGER, seconds INTEGER, hz INTEGER, trace TEXT NOT NULL DEFAULT '', wave TEXT NOT NULL DEFAULT '', hidden INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(site,ledger,seq))")
+        db.execSQL("CREATE TABLE press(site TEXT, ledger TEXT, seq INTEGER, seconds INTEGER, hz INTEGER, trace TEXT NOT NULL DEFAULT '', wave TEXT NOT NULL DEFAULT '', hidden INTEGER NOT NULL DEFAULT 0, delivery TEXT NOT NULL DEFAULT 'unknown', PRIMARY KEY(site,ledger,seq))")
+        createReview(db)
         db.execSQL("CREATE TABLE progress(site TEXT, ledger TEXT, synced INTEGER, PRIMARY KEY(site,ledger))")
     }
     override fun onUpgrade(db:SQLiteDatabase,old:Int,new:Int) {
+        if(old<5) {
+            db.execSQL("ALTER TABLE press ADD COLUMN delivery TEXT NOT NULL DEFAULT 'unknown'")
+            createReview(db)
+        }
         if(old<4) db.execSQL("ALTER TABLE press ADD COLUMN wave TEXT NOT NULL DEFAULT ''")
         if(old<3) db.execSQL("ALTER TABLE press ADD COLUMN trace TEXT NOT NULL DEFAULT ''")
         if(old<2) db.execSQL("ALTER TABLE press ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0")
     }
+    private fun createReview(db:SQLiteDatabase) {
+        db.execSQL("CREATE TABLE away(site TEXT PRIMARY KEY, ledger TEXT NOT NULL, baseline INTEGER NOT NULL, latest INTEGER NOT NULL)")
+    }
+
+    fun observeTotal(site:String, ledger:String, count:Long) {
+        val db=writableDatabase
+        db.execSQL("INSERT OR IGNORE INTO away VALUES(?,?,?,?)", arrayOf(site,ledger,count,count))
+        db.execSQL("UPDATE away SET latest=MAX(latest,?) WHERE site=? AND ledger=?", arrayOf(count,site,ledger))
+    }
+
+    fun markDeparture(site:String, ledger:String, seq:Long) {
+        writableDatabase.execSQL("INSERT OR REPLACE INTO away VALUES(?,?,?,?)", arrayOf(site,ledger,seq,seq))
+    }
+
+    fun review(site:String):AwayReview? = readableDatabase.rawQuery("""
+        SELECT a.ledger,a.baseline,MAX(a.latest,COALESCE(MAX(p.seq),0)),COUNT(p.seq),
+            COUNT(CASE WHEN p.delivery='session' THEN 1 END),
+            COUNT(CASE WHEN p.delivery='history' THEN 1 END)
+        FROM away a LEFT JOIN press p ON p.site=a.site AND p.ledger=a.ledger AND p.seq>a.baseline
+        WHERE a.site=? GROUP BY a.site
+    """,arrayOf(site)).use { r ->
+        if(!r.moveToFirst()) null else AwayReview(r.getString(0),r.getLong(1),r.getLong(2),
+            r.getLong(3),r.getLong(4),r.getLong(5))
+    }
+
     fun remove(site:String,event:RemotePress?) {
         val where=if(event==null) "site=?" else "site=? AND ledger=? AND seq=?"
         val args=if(event==null) arrayOf(site) else arrayOf(site,event.ledger,event.seq.toString())
@@ -29,7 +61,7 @@ internal class RemoteJournal(context:Context): SQLiteOpenHelper(context,"remote-
         "SELECT synced FROM progress WHERE site=? AND ledger=?",arrayOf(site,ledger)
     ).use { if(it.moveToFirst()) it.getLong(0) else 0 }
 
-    fun ingest(site:String,line:String):Boolean {
+    fun ingest(site:String,line:String,delivery:String="unknown"):Boolean {
         val p=line.split('|')
         if(p.firstOrNull()=="W") {
             if(p.size!=4 || !p[1].matches(Regex("[0-9a-f]{8}")) ||
@@ -47,7 +79,7 @@ internal class RemoteJournal(context:Context): SQLiteOpenHelper(context,"remote-
         db.beginTransaction()
         try {
             val values=ContentValues().apply {
-                put("site",site); put("ledger",p[1]); put("seq",seq); put("seconds",seconds); put("hz",hz);put("trace",trace)
+                put("delivery",delivery); put("site",site); put("ledger",p[1]); put("seq",seq); put("seconds",seconds); put("hz",hz);put("trace",trace)
             }
             val added=db.insertWithOnConflict("press",null,values,SQLiteDatabase.CONFLICT_IGNORE)!=-1L
             val enriched=!added && trace.isNotEmpty() && db.update("press",ContentValues().apply {put("trace",trace)},
