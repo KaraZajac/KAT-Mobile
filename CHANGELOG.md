@@ -2,6 +2,11 @@
 
 All notable changes to KAT Mobile are documented here.
 
+## [1.40.3] - Unreleased
+
+- **Leave site** disconnects the setup Bluetooth link, waits for a fresh Flipper status and verifies a new event read from SD over MQTT. The confirmation includes the event number and the phone’s network at the time of receipt.
+- **While you were away** tracks events since the last successful departure check, including those received during the connection, recovered from history, or still missing. Counts persist across restarts and duplicate deliveries count once.
+
 ## [1.40.2] - 2026-12-07
 
 - Long Range Remote RX relays live reception to the phone over your own MQTT broker. Test the broker, then pair over Bluetooth to set the receiver frequency and the Wi-Fi network for the ESP-AT module. Once the uplink is verified, follow the receiver from the Long RX tab over cellular or Wi-Fi.
