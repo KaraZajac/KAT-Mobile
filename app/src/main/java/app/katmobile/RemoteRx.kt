@@ -28,6 +28,18 @@ import org.json.JSONObject
 private const val feed="kat/home/rx/princeton"
 private const val sync="kat/home/rx/sync"
 
+private fun phoneRoute(context:android.content.Context):String {
+    val manager=context.getSystemService(android.net.ConnectivityManager::class.java)
+    val caps=manager.getNetworkCapabilities(manager.activeNetwork) ?: return "No active network"
+    return when {
+        caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) -> "VPN"
+        caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi"
+        caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) -> "Cellular"
+        caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET) -> "Ethernet"
+        else -> "Other network"
+    }
+}
+
 @Composable
 internal fun RemoteRxScreen(requested:Boolean?,onListening:(Boolean)->Unit,onSetup:(Boolean)->Unit) {
     val context=LocalContext.current
@@ -51,6 +63,11 @@ internal fun RemoteRxScreen(requested:Boolean?,onListening:(Boolean)->Unit,onSet
     var proof by remember { mutableStateOf("") }
     var revision by remember { mutableIntStateOf(0) }
     val site="${host.lowercase()}:$port/$user"
+    var checkStart by remember(site) { mutableLongStateOf(0) }
+    var checkLedger by remember(site) { mutableStateOf("") }
+    var checkBaseline by remember(site) { mutableLongStateOf(-1) }
+    var checkMessage by remember(site) { mutableStateOf("") }
+    var away by remember(site) { mutableStateOf<AwayReview?>(null) }
     var events by remember(site) { mutableStateOf(emptyList<RemotePress>()) }
     var newest by remember { mutableStateOf(true) }
     var limit by remember(site) { mutableIntStateOf(100) }
@@ -65,6 +82,14 @@ internal fun RemoteRxScreen(requested:Boolean?,onListening:(Boolean)->Unit,onSet
     val journal=remember { RemoteJournal(context.applicationContext) }
     DisposableEffect(journal) { onDispose { journal.close() } }
     LaunchedEffect(site,revision,newest,limit) { events=withContext(Dispatchers.IO){journal.recent(site,newest,limit)} }
+    LaunchedEffect(site,revision,total) { away=withContext(Dispatchers.IO){journal.review(site)} }
+    LaunchedEffect(checkStart) {
+        if(checkStart!=0L) {
+            delay(45000)
+            checkStart=0
+            checkMessage="Check timed out. No new SD event was verified. Try again."
+        }
+    }
     LaunchedEffect(Unit) { while(isActive) { now=SystemClock.elapsedRealtime(); delay(1000) } }
     LaunchedEffect(waiting) {
         if(waiting!=0L) {delay(12000); detailStatus="No reply from the Flipper · showing phone copy"; waiting=0}
@@ -100,6 +125,8 @@ internal fun RemoteRxScreen(requested:Boolean?,onListening:(Boolean)->Unit,onSet
                     connected=true; serverClient=client; status="Server connected"
                     config.writeText(JSONObject().put("host",host).put("port",port.toInt()).put("user",user).put("password",pass).toString())
                     var nextRequest=0L
+                    var entryLedger=""
+                    var entryCount=0L
                     while(client.isConnected && isActive) {
                         val line=withTimeoutOrNull(1000){inbox.receive()} ?: continue
                         val p=line.split('|')
@@ -109,6 +136,23 @@ internal fun RemoteRxScreen(requested:Boolean?,onListening:(Boolean)->Unit,onSet
                                 val count=p[2].toLongOrNull()?.takeIf { it in 0..0xffffffffL } ?: continue
                                 hz=p[3].toLongOrNull() ?: continue
                                 val stamp=SystemClock.elapsedRealtime()
+                                val changed=entryLedger!=p[1] || (seen>0 && stamp-seen>12000)
+                                if(changed) {
+                                    entryLedger=p[1]; entryCount=count
+                                    nextRequest=0
+                                }
+                                if(checkStart!=0L) {
+                                    if(checkLedger!=p[1] || stamp-seen>12000) {
+                                        checkStart=0; checkMessage="Receiver changed or went offline. Run the check again."
+                                    } else if(checkBaseline<0) {
+                                        checkBaseline=count
+                                        checkMessage="Bluetooth disconnected · Press your LED remote once now."
+                                    }
+                                }
+                                if(changed || count!=total) {
+                                    withContext(Dispatchers.IO){journal.observeTotal(site,p[1],count)}
+                                    revision++
+                                }
                                 if(seen>0 && stamp-seen>6000) samples.add(null)
                                 battery=p.getOrNull(5)?.toIntOrNull()?.takeIf { it in 0..100 }; seen=stamp; ledger=p[1]; total=count
                                 samples.addAll(p[4].chunked(2).map { it.toInt(16)-128 })
@@ -142,18 +186,38 @@ internal fun RemoteRxScreen(requested:Boolean?,onListening:(Boolean)->Unit,onSet
                                     decodeLedWave(p[3]).isNotEmpty()) selected=item.copy(wave=p[3])
                             }
                             "V" -> if(p.size==3) proof=p[1]
-                            "E" -> if(withContext(Dispatchers.IO){journal.ingest(site,line)}) {
-                                revision++
-                                if(p[1]==ledger) synced=withContext(Dispatchers.IO){journal.cursor(site,ledger)}
+                            "E" -> {
+                                val seq=p.getOrNull(2)?.toLongOrNull() ?: continue
+                                val id=p.getOrNull(1) ?: continue
+                                val delivery=when {
+                                    entryLedger!=id -> "unknown"
+                                    seq<=entryCount -> "history"
+                                    SystemClock.elapsedRealtime()-seen>12000 -> "unknown"
+                                    else -> "session"
+                                }
+                                if(withContext(Dispatchers.IO){journal.ingest(site,line,delivery)}) {
+                                    revision++
+                                    if(id==ledger) synced=withContext(Dispatchers.IO){journal.cursor(site,ledger)}
+                                    // Remote constructs E only after re-reading this sequence from presses.bin.
+                                    if(checkStart!=0L && checkBaseline>=0 && id==checkLedger && seq>checkBaseline && delivery=="session") {
+                                        val route=phoneRoute(context)
+                                        journal.markDeparture(site,id,seq)
+                                        checkStart=0
+                                        checkMessage="Verified · Event #$seq read from Flipper SD via MQTT · Phone: $route"
+                                        revision++
+                                    }
+                                }
                             }
                         }
                     }
                 } catch(e:MqttException) { status="Connection failed · MQTT ${e.reasonCode} · retrying" }
+                if(checkStart!=0L) {checkStart=0;checkMessage="Server disconnected. Run the check again."}
                 connected=false
                 withContext(Dispatchers.IO){if(client.isConnected) runCatching { client.disconnectForcibly() }}
                 delay(3000)
             }
         } finally {
+            if(checkStart!=0L) {checkStart=0;checkMessage="Server disconnected. Run the check again."}
             connected=false;inbox.close()
             withContext(NonCancellable+Dispatchers.IO){runCatching {client.disconnectForcibly(0,500)};runCatching {client.close()}}
         }
@@ -203,7 +267,14 @@ internal fun RemoteRxScreen(requested:Boolean?,onListening:(Boolean)->Unit,onSet
             TextButton(onClick={ onListening(!listening) },enabled=listening || (host.matches(Regex("[a-zA-Z0-9.-]{1,253}")) && port.toIntOrNull() in 1..65535 && user.isNotBlank() && pass.isNotEmpty())) {
                 Text(if(listening) "Disconnect server" else "Test server")
             }
-            RemoteSetup(onSetup,connected,host,port,proof,if(connected && seen>0 && now-seen<=12000) ssid else "",{journal.cursor(site,it)},{id,name->if(id==ledger || ledger.isEmpty()) ssid=name},{line->if(journal.ingest(site,line)) revision++})
+            RemoteSetup({
+                checkLedger=ledger
+                checkBaseline=-1
+                checkStart=SystemClock.elapsedRealtime()
+                checkMessage="Bluetooth disconnected · Waiting for a fresh receiver status…"
+            },checkStart!=0L,connected && seen>0 && now-seen<=12000,onSetup,connected,host,port,proof,if(connected && seen>0 && now-seen<=12000) ssid else "",{journal.cursor(site,it)},{id,name->if(id==ledger || ledger.isEmpty()) ssid=name},{line->if(journal.ingest(site,line,"history")) revision++})
+            if(checkMessage.isNotEmpty()) Text(checkMessage,style=MaterialTheme.typography.titleSmall)
+            if(checkStart!=0L) TextButton(onClick={checkStart=0;checkMessage="Check canceled."}) {Text("Cancel check")}
         }
         item {
             val age=(now-seen).coerceAtLeast(0)/1000
@@ -222,6 +293,21 @@ internal fun RemoteRxScreen(requested:Boolean?,onListening:(Boolean)->Unit,onSet
             }
             Text("RSSI · −120 to −20 dBm" + (samples.lastOrNull()?.let{"  ·  $it dBm"} ?: ""))
             if(ledger.isNotEmpty()) Text("SD history · $synced / $total synced")
+        }
+        item {
+            Text("While you were away",style=MaterialTheme.typography.titleMedium)
+            val r=away
+            if(r==null) Text("Waiting for the first receiver status.")
+            else {
+                Text("Since event #${r.baseline} · ${r.latest-r.baseline} new · ${r.latest-r.baseline-r.received} missing")
+                Text("${r.session} during connection · ${r.history} from history",style=MaterialTheme.typography.bodyMedium)
+                if(r.received>r.session+r.history) Text("${r.received-r.session-r.history} with unconfirmed delivery path")
+                Text(when {
+                    ledger.isNotBlank() && ledger!=r.ledger -> "Showing the previous SD journal. Run Leave site to start tracking this receiver."
+                    !connected || seen==0L || now-seen>12000 -> "Last known totals. Reconnect for the current SD count."
+                    else -> "History includes events already on SD at reconnect or read over Bluetooth."
+                },style=MaterialTheme.typography.bodySmall)
+            }
         }
         item {
             Text("Signal history",style=MaterialTheme.typography.titleMedium)

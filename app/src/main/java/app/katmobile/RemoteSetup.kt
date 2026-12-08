@@ -58,7 +58,7 @@ internal fun SecretField(value:String, change:(String)->Unit, title:String, enab
 
 @Composable
 
-internal fun RemoteSetup(onSetup:(Boolean)->Unit,server:Boolean,host:String,port:String,proof:String,reportedNetwork:String,cursor:(String)->Long,onNetwork:(String,String)->Unit,onEvent:(String)->Unit) {
+internal fun RemoteSetup(onLeave:()->Unit,checking:Boolean,canLeave:Boolean,onSetup:(Boolean)->Unit,server:Boolean,host:String,port:String,proof:String,reportedNetwork:String,cursor:(String)->Long,onNetwork:(String,String)->Unit,onEvent:(String)->Unit) {
 
     val ctx=LocalContext.current
 
@@ -239,6 +239,11 @@ internal fun RemoteSetup(onSetup:(Boolean)->Unit,server:Boolean,host:String,port
         }
     },confirmButton={TextButton(onClick={showProfiles=false}){Text("Done")}})
     TextButton(onClick={showProfiles=true}) {Text("Saved networks · ${names.size}")}
+    OutlinedButton(enabled=canLeave && !busy && !checking,onClick={
+        close()
+        onLeave()
+    }) {Text("Leave site")}
+    if(checking) return
     if(!opened) {
         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
             FilledTonalButton(enabled=server && !busy,onClick={openPicker(false)}) {Text("Set up Flipper")}

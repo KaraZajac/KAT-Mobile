@@ -6,6 +6,37 @@ import org.junit.Test
 import java.util.UUID
 
 class RemoteJournalTest {
+    @Test fun departureSummarySurvivesReconnectAndCountsEachSequenceOnce() {
+        val ctx=InstrumentationRegistry.getInstrumentation().targetContext
+        val site="departure-"+UUID.randomUUID()
+        val ledger="1234abcd"
+        fun event(n:Int)="E|$ledger|$n|1800000000|433920000"
+        try {
+            RemoteJournal(ctx).use { db ->
+                db.observeTotal(site,ledger,20)
+                db.markDeparture(site,ledger,21)
+                db.observeTotal(site,ledger,25)
+                assertTrue(db.ingest(site,event(25),"session"))
+                assertFalse(db.ingest(site,event(25),"history"))
+                assertTrue(db.ingest(site,event(23),"history"))
+            }
+            RemoteJournal(ctx).use { db ->
+                db.observeTotal(site,ledger,24)
+                db.observeTotal(site,"abcd1234",99)
+                assertEquals(AwayReview(ledger,21,25,2,1,1),db.review(site))
+                assertTrue(db.ingest(site,event(22),"history"))
+                assertTrue(db.ingest(site,event(24)))
+                assertEquals(AwayReview(ledger,21,25,4,1,2),db.review(site))
+                db.markDeparture(site,"abcd1234",100)
+                assertEquals(AwayReview("abcd1234",100,100,0,0,0),db.review(site))
+            }
+        } finally {
+            RemoteJournal(ctx).use { db ->
+                for(table in listOf("press","progress","away"))
+                    db.writableDatabase.delete(table,"site=?",arrayOf(site))
+            }
+        }
+    }
     @Test fun missingEventClosesGapOnceAndSurvivesReopen() {
         val context=InstrumentationRegistry.getInstrumentation().targetContext
         val site="test-"+UUID.randomUUID()
