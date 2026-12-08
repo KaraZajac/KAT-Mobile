@@ -2,6 +2,11 @@
 
 All notable changes to KAT Mobile are documented here.
 
+## [Unreleased]
+
+- **Receive core updated from KAT 1.39.0 to KAT 1.41.0.** KAT Mobile reads every protocol desktop KAT reads: all 170 decoders. New since the 1.39.0 core: **HT680** (Holtek HT680 tri-state gate and garage remotes) and Chamberlain / LiftMaster remotes with a **3-position (tri-state) DIP switch** (read by Cham_Code).
+- **BMW FZV receptions are now shown.** The decoder never checks its encrypted frame, but it was missing from KAT's no-checksum list, so every BMW FZV reception was treated as a failed check and hidden. Fixed in KAT itself.
+
 ## [1.40.4] - Unreleased
 
 - **IQ recording settings** keep the receiver’s native format (.cs8 on HackRF, .cu8 on RTL-SDR) or record C16 or CF32. Set the pre-roll (up to 5 s, from a rolling buffer capped at 16 MiB), the storage quota and the filename prefix. SigMF metadata and ZIP packaging for export or sharing are optional.

@@ -178,12 +178,13 @@ class AppTest {
     }
     @Test fun nativeCatalogContainsTheWholeDesktopRegistry(){
         assertTrue("Native KAT core unavailable: ${NativeDecoder.loadProblem}",NativeDecoder.available)
-        assertEquals(169,NativeDecoder.protocols.size)
+        assertEquals(170,NativeDecoder.protocols.size)
         assertTrue(NativeDecoder.protocols.any{it.name=="VAG"})
         assertTrue(NativeDecoder.protocols.any{it.name=="Princeton"})
+        assertTrue(NativeDecoder.protocols.any{it.name=="HT680"})
         compose.onNodeWithContentDescription("Settings",useUnmergedTree=true).performClick()
         compose.onNodeWithText("View supported protocols").performClick()
-        capture("05-protocols");compose.onNodeWithText("KAT RX · 169").assertExists()
+        capture("05-protocols");compose.onNodeWithText("KAT RX · 170").assertExists()
     }
     @Test fun nativeCoreRecognizesSyntheticIqInsteadOfOnlyListingProtocols(){
         assertTrue(NativeDecoder.available)
