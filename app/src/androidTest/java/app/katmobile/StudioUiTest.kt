@@ -18,6 +18,25 @@ class StudioUiTest {
         val target=androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext.packageName
         check(target in setOf("io.karazajac.katmobile.qa","io.karazajac.katmobile.cookie.qa")){"Studio tests require an isolated QA package"}
     }
+    @Test fun repeatsKeepTheirOwnMeasurementsAndButtonIdentity(){
+        val ctx=androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
+        val first=Capture(protocol="Princeton",serial="demo",button="A",recentPeakDbm=-61,pulses=listOf(Pulse(true,480),Pulse(false,1440)))
+        val next=first.copy(time=first.time+410,recentPeakDbm=-54,pulses=listOf(Pulse(true,484),Pulse(false,1438)))
+        SignalLibrary(ctx).use{db->
+            try{
+                db.record(first,first)
+                db.record(first.copy(repeats=2),next)
+                val rows=db.receptionPage(first.id,Long.MAX_VALUE)
+                assertEquals(2,rows.size)
+                val latest=db.receipt(first.id,rows.first().first)!!
+                assertEquals(next.pulses,latest.pulses)
+                assertEquals(410L,latest.time-rows.last().second.time)
+                assertEquals(-54,latest.peakDbm)
+                assertEquals(first.commandKey(),next.commandKey())
+                assertNotEquals(first.commandKey(),next.copy(button="B").commandKey())
+            }finally{db.writableDatabase.delete("records","collection='live' AND id=?",arrayOf(first.id))}
+        }
+    }
     @Test fun appearanceSurvivesRecreation(){
         compose.onNodeWithContentDescription("Display and alerts").performClick()
         compose.onNodeWithTag("preview-Nightveil").performScrollTo().performClick()

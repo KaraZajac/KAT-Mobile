@@ -6,7 +6,7 @@ use jni::{JNIEnv,objects::{JClass,JByteArray},sys::{jstring,jlong,jint,jboolean,
 
 pub struct ReceiveSession {pipeline:RxPipeline,format:IqFormat}
 #[derive(Serialize)]
-pub struct ReceiveBurst {pub modulation:String,pub pulses:Vec<i32>,pub snr_db:f32,pub offset_hz:f32}
+pub struct ReceiveBurst {pub start_sample:u64,pub end_sample:u64,pub modulation:String,pub pulses:Vec<i32>,pub snr_db:f32,pub offset_hz:f32}
 #[derive(Serialize)]
 #[serde(rename_all="camelCase")]
 pub struct ReceiveOutput {pub active:bool,pub power_db:f32,pub bursts:Vec<ReceiveBurst>}
@@ -24,7 +24,7 @@ impl ReceiveSession {
                 if let Some(pairs)=pairs {
                     if pairs.len()>32768{continue}
                     let pulses=pairs.into_iter().map(|p|if p.level{p.duration_us.min(i32::MAX as u32) as i32}else{-(p.duration_us.min(i32::MAX as u32) as i32)}).collect();
-                    out.push(ReceiveBurst{modulation:mode.into(),pulses,snr_db:b.snr_db,offset_hz:b.offset_hz});
+                    out.push(ReceiveBurst{start_sample:b.start_sample,end_sample:b.end_sample,modulation:mode.into(),pulses,snr_db:b.snr_db,offset_hz:b.offset_hz});
                 }
             }
         }

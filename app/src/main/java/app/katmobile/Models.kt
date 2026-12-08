@@ -23,7 +23,10 @@ data class RadioSettings(
     val rtlSampleRate:Int=2_000_000, val rtlAutoGain:Boolean=true,
     val rtlGainTenthsDb:Int=402, val rtlPpm:Int=0, val rtlBiasTee:Boolean=false,
     /** Desktop KAT's `flipper_radio = external`: ask a Flipper Zero for the CC1101 module on its GPIO header (when fitted), else its built-in radio. */
-    val flipperExternal:Boolean=false
+    val flipperExternal:Boolean=false,
+    val iqRecordingFormat: RecordingFormat = RecordingFormat.ORIGINAL,
+    val iqZipForTransfer:Boolean=false, val iqSaveSigmf:Boolean=false, val iqPreSeconds:Int=0, val iqAuto:Boolean=false, val iqTriggerDb:Int=-24,
+    val iqQuietMs:Int=500, val iqPrefix:String="autoiq"
 ) {
     fun frequencies()=hopFrequencies.split(',').filter{it.isNotBlank()}.map{mhz(it)}.also{require(it.size in 1..32)}
     fun validate(){
@@ -33,6 +36,8 @@ data class RadioSettings(
         require(bandwidth in Wire.bandwidths&&bandwidth<=sampleRate){"Choose a filter no wider than the sample rate"}
         require(modulation in listOf("AM","FM"))
         require(flipperPeakDbm in -100..-30){"Flipper peak threshold must be −100 to −30 dBm"}
+        require(iqPreSeconds in 0..5 && iqTriggerDb in -60..0 && iqQuietMs in 100..3000)
+        require(iqPrefix.matches(Regex("[A-Za-z0-9-]{1,24}"))) { "Use 1–24 letters, digits or hyphens for the IQ filename prefix" }
         frequencies();require(hopDwellMs in 250..30000)
         require(thresholdDb in 3..40&&minimumPulseUs in 4..1000&&burstGapUs in 1000..200000)
         require(maxCaptures in 10..2000&&recordingQuotaMb in 100..100000&&fontSize in 10..22)
@@ -44,6 +49,7 @@ data class RadioSettings(
     companion object {fun mhz(s:String):Long=s.trim().replace(',','.').toBigDecimal().multiply(1_000_000.toBigDecimal()).longValueExact().also{require(it in 1_000_000L..6_000_000_000L)}}
 }
 data class Pulse(val level:Boolean=false,val duration_us:Int=0)
+data class IqSampleRange(val start:Long,val end:Long)
 data class Capture(
     val id:String=UUID.randomUUID().toString(),val time:Long=System.currentTimeMillis(),
     val frequency:Long=433_920_000,val modulation:String="AM",val protocol:String="Unknown",
@@ -55,7 +61,7 @@ data class Capture(
     val offsetHz:Double?=null,
     /** The preset an imported `.sub` / `.fob` was recorded with, as `.sub` header lines (`Preset:`, and for a custom CC1101 preset `Custom_preset_module` / `Custom_preset_data`); empty for the app's own receptions. Transmissions and exports keep it, as desktop KAT keeps a capture's `rf_preset`. */
     val subPreset:String="",
-    val recentPeakDbm:Int?=null, val rfPeak:RfPeak?=null, val edgePreview:EdgePreview?=null
+    val recentPeakDbm:Int?=null, val rfPeak:RfPeak?=null, val edgePreview:EdgePreview?=null, val iqSampleRange:IqSampleRange?=null
 ){
     val durationUs get()=pulses.sumOf{it.duration_us.toLong()}
     /** The whole pulse train (from the first pulse, without the trailing gap) in 20 µs steps. */
@@ -124,7 +130,7 @@ data class RadioStatus(val running:Boolean=false,val device:String="No device",v
     val hopIndex:Int=0,val hopTotal:Int=0,val hopSwitches:Long=0,
     val bytes:Long=0,val bytesPerSecond:Long=0,val gaps:Long=0,val powerDb:Float=-100f,
     val flipperRxRadio:String="",val usbRxStartedMs:Long=0,val usbPulseActivity:List<PulseActivitySample> = emptyList(),
-    val rssiHistory:List<Int> = emptyList(),val spectrum:List<Float> = emptyList(),val spectrumCenter:Long=0L,val recording:String="",val recordingBytes:Long=0,val transmitting:Boolean=false)
+    val rssiHistory:List<Int> = emptyList(),val spectrum:List<Float> = emptyList(),val spectrumCenter:Long=0L,val iqArmed:Boolean=false,val iqPeakDbfs:Double?=null,val recording:String="",val recordingBytes:Long=0,val transmitting:Boolean=false)
 
 object StateFormat {
     val gson=Gson()

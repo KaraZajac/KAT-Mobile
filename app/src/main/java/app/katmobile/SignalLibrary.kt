@@ -9,7 +9,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 /** Waveforms stay on disk. Search reads indexed headers only. */
 internal data class LibraryRow(val id:String,val protocol:String,val heard:Long,val frequency:Long,val count:Int,val hits:Long)
 
-internal class SignalLibrary(context:Context):SQLiteOpenHelper(context,"signals.db",null,2){
+internal class SignalLibrary(context:Context):SQLiteOpenHelper(context,"signals.db",null,3){
     val revision=MutableStateFlow(0L)
     private val vault=Vault(context)
     init { setWriteAheadLoggingEnabled(true) }
@@ -17,9 +17,11 @@ internal class SignalLibrary(context:Context):SQLiteOpenHelper(context,"signals.
         db.execSQL("CREATE TABLE records(collection TEXT,id TEXT,protocol TEXT,heard INTEGER,freq INTEGER,payload BLOB,deleted INTEGER DEFAULT 0,hits INTEGER NOT NULL DEFAULT 1,PRIMARY KEY(collection,id))")
         db.execSQL("CREATE INDEX signal_order ON records(collection,deleted,heard DESC)")
         db.execSQL("CREATE INDEX signal_protocol ON records(collection,protocol,heard DESC)")
+        createReceptionTables(db)
         db.execSQL("CREATE TABLE migrations(name TEXT PRIMARY KEY)")
     }
     override fun onUpgrade(db:SQLiteDatabase,old:Int,new:Int){
+        if(old<3)createReceptionTables(db)
         if(old<2){
             db.execSQL("ALTER TABLE records ADD COLUMN hits INTEGER NOT NULL DEFAULT 1")
             db.rawQuery("SELECT id,collection FROM records WHERE collection='live'",null).use{rows->
@@ -31,6 +33,37 @@ internal class SignalLibrary(context:Context):SQLiteOpenHelper(context,"signals.
             }
         }
     }
+    private fun createReceptionTables(db:SQLiteDatabase){
+        db.execSQL("CREATE TABLE receipts(parent TEXT NOT NULL,seq INTEGER PRIMARY KEY,heard INTEGER NOT NULL,body BLOB NOT NULL)")
+        db.execSQL("CREATE INDEX receipt_parent ON receipts(parent,seq DESC)")
+        db.execSQL("CREATE TRIGGER forget_receipts AFTER DELETE ON records WHEN OLD.collection='live' BEGIN DELETE FROM receipts WHERE parent=OLD.id; END")
+    }
+    fun record(entry:Capture,received:Capture)=transaction{db->
+        // UPDATE preserves the history when the grouped entry changes.
+        val fields=values("live",entry,received.time)
+        if(db.update("records",fields,"collection='live' AND id=?",arrayOf(entry.id))==0)
+            db.insertOrThrow("records",null,fields)
+        val lampPulses=when {
+            received.protocol.startsWith("Princeton",true) && received.edgePreview==null -> received.pulses
+            else -> received.pairedLampPreview().orEmpty()
+        }
+        val event=Reception(received.time,received.protocol,captureSource(received),received.heardFrequency,
+            received.modulation,received.recentPeakDbm ?: received.edgePreview?.peak ?: received.rfPeak?.peakDbm,
+            received.edgePreview?.ledUs?.size ?: received.pulses.size,
+            received.edgePreview?.ledUs?.sumOf{it.toLong()} ?: received.durationUs,lampPulses)
+        db.insertOrThrow("receipts",null,ContentValues().apply{
+            put("parent",entry.id);put("heard",received.time);put("body",vault.seal(StateFormat.gson.toJson(event).toByteArray()))
+        })
+    }
+    fun receipt(parent:String,seq:Long):Reception? =
+        readableDatabase.rawQuery("SELECT body FROM receipts WHERE parent=? AND seq=?",arrayOf(parent,seq.toString())).use{rows->
+            if(rows.moveToFirst())StateFormat.gson.fromJson(String(vault.open(rows.getBlob(0))),Reception::class.java) else null
+        }
+    fun receptionPage(parent:String,before:Long):List<Pair<Long,Reception>> =
+        readableDatabase.rawQuery("SELECT seq,body FROM receipts WHERE parent=? AND seq<? ORDER BY seq DESC LIMIT 11",
+            arrayOf(parent,before.toString())).use{rows->buildList{
+                while(rows.moveToNext())add(rows.getLong(0) to StateFormat.gson.fromJson(String(vault.open(rows.getBlob(1))),Reception::class.java))
+            }}
     private fun values(collection:String,c:Capture,heard:Long)=ContentValues().apply{
         put("collection",collection);put("id",c.id);put("protocol",c.protocol);put("heard",heard);put("freq",c.heardFrequency)
         put("hits",c.repeats.coerceAtLeast(1));put("payload",vault.seal(StateFormat.gson.toJson(c).toByteArray()))

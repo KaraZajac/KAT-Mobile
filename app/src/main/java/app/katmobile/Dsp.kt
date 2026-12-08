@@ -37,17 +37,11 @@ object Spectrum {
         val size=1024
         if(length<size*format.bytesPerPair)return emptyList()
         val data=java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN)
-        fun component():Double=when(format) {
-            IqFormat.CS8 -> data.get()/128.0
-            IqFormat.CU8 -> ((data.get().toInt() and 255)-127.5)/128.0
-            IqFormat.CS16 -> data.short/32768.0
-            IqFormat.CF32 -> data.float.let { if(it.isFinite()) it.toDouble() else 0.0 }
-        }
         val re=DoubleArray(size);val im=DoubleArray(size)
         for(i in 0 until size){
             val w=0.5-0.5*cos(2*PI*i/(size-1))
-            re[i]=component()*w
-            im[i]=component()*w
+            re[i]=data.iqComponent(format)*w
+            im[i]=data.iqComponent(format)*w
         }
         var j=0
         for(i in 1 until size){var bit=size shr 1;while(j and bit!=0){j=j xor bit;bit=bit shr 1};j=j xor bit;if(i<j){val r=re[i];re[i]=re[j];re[j]=r;val q=im[i];im[i]=im[j];im[j]=q}}

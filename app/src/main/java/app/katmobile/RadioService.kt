@@ -24,7 +24,12 @@ class RadioService:Service() {
     private val fileLock=Any()
     private var recording:BufferedOutputStream?=null
     private var recordFile:File?=null
+    private lateinit var iqWriter: UsbIqWriter
     private var recorded=0L
+    private var history: IqHistory? = null
+    private var armed = false
+    private var intervalPeak=-120.0
+    private lateinit var quietTimer: IqQuietTimer
     private var recordLimit=0L
     private var lastFrequency=0L
     private var bytes=0L
@@ -278,6 +283,7 @@ class RadioService:Service() {
                     radio=usb
                     val usbRate=usb.sampleRate(s)
                     val iqFormat=usb.iqFormat
+                    synchronized(fileLock){history=IqHistory(if(s.hopping) 0 else preRollBytes(s.iqPreSeconds,usbRate))}
                     val displayWindow=SpectrumWindow(iqFormat.unsigned)
                     activeSampleRate=usbRate
                     activeIqFormat=iqFormat
@@ -311,7 +317,7 @@ class RadioService:Service() {
                                 ensureActive()
                                 Hub.manualTune.getAndSet(null)?.let{target->
                                     synchronized(fileLock){
-                                        if(s.hopping||recording!=null)Hub.notice.value="Stop hopping or IQ recording before tuning"
+                                        if(s.hopping||armed||recording!=null)Hub.notice.value="Stop hopping or IQ recording before tuning"
                                         else{
                                             usb.tune(Wire.liveCenter(target,usbRate));pendingFrequency.set(target);lastFrequency=target
                                             Hub.settings.update{it.copy(frequency=target)}
@@ -325,16 +331,36 @@ class RadioService:Service() {
                                     // Only this RX thread owns the decoder; the timer never waits for it.
                                     engine!!.flush()
                                     lastFrequency=target
+                                    synchronized(fileLock){history?.clear()}
                                     displayWindow.clear()
                                     val targetCenter=Wire.liveCenter(target,usbRate)
                                     engine=ReceivePipeline(s.copy(sampleRate=usbRate,frequency=target),(target-targetCenter).toDouble(),iqFormat,usb.kind.label,Hub::add)
                                 }
                                 if(switching.get()||!usb.isCurrentGeneration(generation))return@receive
                                 bytes+=n;intervalBytes+=n
-                                    synchronized(fileLock){recording?.let{out->
-                                        if(recorded+n>recordLimit||recordFile!!.usableSpace<100L*1024*1024){closeRecording();Hub.notice.value="IQ recording stopped: quota or low storage"}
-                                        else{out.write(chunk,0,n);recorded+=n}
-                                    }}
+                                    synchronized(fileLock) {
+                                        var finishForSilence=false
+                                        if (armed) {
+                                            val peak = iqPeakDb(chunk,n,iqFormat.unsigned)
+                                            intervalPeak=maxOf(intervalPeak,peak)
+                                            val strong = peak >= s.iqTriggerDb
+                                            finishForSilence=quietTimer.update(strong,n)
+                                            if (strong && recording == null) {
+                                                try { openRecording() } catch(e: Exception) {
+                                                    disarm()
+                                                    Hub.notice.value=e.message ?: "Auto IQ could not start a file"
+                                                }
+                                            }
+                                        }
+                                        if (recording != null) {
+                                            try { writeRecorded(chunk,n) } catch(e: Exception) {
+                                                disarm()
+                                                Hub.notice.value=e.message ?: "Could not write IQ recording"
+                                            }
+                                            if (armed && finishForSilence) closeRecording()
+                                        }
+                                        history?.append(chunk,n)
+                                    }
                                     displayWindow.observe(chunk,n)
                                     engine!!.process(chunk,n)
                                     val now=SystemClock.elapsedRealtime()
@@ -342,7 +368,8 @@ class RadioService:Service() {
                                         val rateBps=intervalBytes*1000/(now-refresh).coerceAtLeast(1)
                                         // Hop owns frequency/status fields, so an in-flight block cannot overwrite them.
                                         val power=engine!!.powerDb;val spectrum=displayWindow.finish()
-                                        Hub.status.update{it.copy(bytes=bytes,bytesPerSecond=rateBps,
+                                        val measuredPeak=synchronized(fileLock){(if(armed) intervalPeak else null).also { intervalPeak=-120.0 }}
+                                        Hub.status.update{it.copy(iqPeakDbfs=measuredPeak,bytes=bytes,bytesPerSecond=rateBps,
                                             powerDb=power,spectrum=spectrum,spectrumCenter=Wire.liveCenter(lastFrequency,usbRate),recording=recordFile?.name.orEmpty(),recordingBytes=recorded)}
                                         refresh=now;intervalBytes=0
                                     }
@@ -353,7 +380,7 @@ class RadioService:Service() {
             }catch(_:CancellationException){}
             catch(e:Exception){Hub.log("RX stopped: ${e.message}");Hub.notice.value=e.message?:"USB reception interrupted"}
             finally{
-                Hub.manualTune.set(null);runCatching{engine?.flush()}.onFailure{Hub.log("KAT DSP finalization: ${it.message}")};engine?.close();radio=null;closeRecording();Hub.status.value=Hub.status.value.copy(running=false,message="Reception stopped",bytesPerSecond=0,recording="")
+                Hub.manualTune.set(null);runCatching{engine?.flush()}.onFailure{Hub.log("KAT DSP finalization: ${it.message}")};engine?.close();radio=null;synchronized(fileLock){disarm();history=null};Hub.status.value=Hub.status.value.copy(running=false,message="Reception stopped",bytesPerSecond=0,recording="")
                 releaseWakeLock()
                 withContext(NonCancellable){Hub.flush()};if(!pausedForTx)stopSelf()
             }
@@ -361,25 +388,90 @@ class RadioService:Service() {
     }
     private fun toggleRecording(){
         try{synchronized(fileLock){
+            if(armed){disarm();return}
             if(recording!=null){closeRecording();return}
-            check(Hub.status.value.running){"Start reception first"}
-            check(Hub.status.value.radioKind!=RadioKind.FLIPPER){"A Flipper Zero gives pulses, not IQ: recording needs a HackRF or an RTL-SDR"}
-            val s=Hub.settings.value;check(!s.hopping){"Disable Hop before IQ recording; recordings require a fixed frequency"}
+            check(radio!=null && history!=null){"Wait for USB reception to start"}
+            val s=Hub.settings.value
+            check(!s.hopping){"Disable Hop before IQ recording"}
+            if(s.iqAuto) {
+                armed=true
+                intervalPeak=-120.0
+                quietTimer=IqQuietTimer(activeSampleRate*2L*s.iqQuietMs/1000)
+                Hub.status.update{it.copy(iqArmed=true)}
+            } else openRecording()
+        }}catch(e:Exception){Hub.notice.value=e.message?:"Recording did not start"}
+    }
+
+    private fun disarm() {
+        armed=false
+        closeRecording()
+        Hub.status.update{it.copy(iqArmed=false)}
+    }
+
+    private fun writeRecorded(bytes:ByteArray,n:Int) {
+        val out=checkNotNull(recording)
+        val storageBytes=iqWriter.outputBytes(n)
+        check(recorded+storageBytes<=recordLimit && recordFile!!.usableSpace>=100L*1024*1024+storageBytes){"IQ recording stopped: quota or low storage"}
+        iqWriter.write(bytes,n,out)
+        recorded+=storageBytes
+    }
+
+    private fun openRecording(){
+            val s=Hub.settings.value
             val dir=File(getExternalFilesDir(null),"recordings").apply{mkdirs()}
             check(dir.usableSpace>100L*1024*1024){"Not enough storage"}
             check(dir.listFiles().orEmpty().sumOf{it.length()}<s.recordingQuotaMb*1024L*1024L){"IQ quota reached; delete or export old recordings"}
             recordLimit=s.recordingQuotaMb*1024L*1024L-dir.listFiles().orEmpty().sumOf{it.length()}
-            val iq=activeIqFormat
+            val iq=s.iqRecordingFormat.resolve(activeIqFormat)
+            iqWriter=UsbIqWriter(activeIqFormat, iq)
             val rate=activeSampleRate
             val center=Wire.liveCenter(lastFrequency,rate)
-            val file=File(dir,"kat_${center}Hz_${rate}sps_rx${lastFrequency}Hz_${System.currentTimeMillis()}.${iq.extension}")
-            recorded=0;recordFile=file;recording=file.outputStream().buffered(256*1024)
-            val metadata=StateFormat.gson.toJsonTree(s).asJsonObject.apply{addProperty("center_frequency",center);addProperty("target_frequency",lastFrequency);addProperty("sample_rate",rate);addProperty("input_offset_hz",lastFrequency-center);addProperty("iq_format",iq.label)}
-            File(dir,file.name+".json").writeText(StateFormat.gson.toJson(metadata))
-            Hub.status.value=Hub.status.value.copy(recording=file.name);Hub.log("IQ recording (${iq.label}): ${file.name}")
-        }}catch(e:Exception){Hub.notice.value=e.message?:"Recording did not start"}
+            val started=System.currentTimeMillis() - (history?.size ?: 0)*1000L/(2L*rate)
+            val stamp=java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss-SSS",java.util.Locale.US)
+                .withZone(java.time.ZoneOffset.UTC).format(java.time.Instant.ofEpochMilli(started))
+            val stem="${s.iqPrefix}-${stamp}Z_${center}Hz_${rate}sps_rx${lastFrequency}Hz"
+            val ext=if(iq==IqFormat.CS16) "c16" else iq.extension
+            var file=File(dir,"$stem.$ext")
+            var index=1
+            while(!file.createNewFile()) file=File(dir,"$stem-${index++}.$ext")
+            val sidecar=File(dir,file.name+".json")
+            try {
+                val metadata=StateFormat.gson.toJsonTree(s).asJsonObject.apply{
+                    addProperty("center_frequency",center);addProperty("target_frequency",lastFrequency)
+                    addProperty("sample_rate",rate);addProperty("input_offset_hz",lastFrequency-center)
+                    addProperty("iq_format",iq.label);addProperty("start_ms",started)
+                }
+                sidecar.writeText(StateFormat.gson.toJson(metadata))
+                recorded=0;recordFile=file;recording=file.outputStream().buffered(256*1024)
+                history?.replay(::writeRecorded)
+                if(s.iqSaveSigmf) File(dir,file.nameWithoutExtension+".sigmf-meta").writeText(
+                    sigmfMetadata(file,iq,IqSpec(rate,center,lastFrequency),started,true))
+            } catch(e:Exception) {
+                runCatching{recording?.close()};recording=null;recordFile=null
+                file.delete();sidecar.delete();File(dir,file.nameWithoutExtension+".sigmf-meta").delete()
+                throw e
+            }
+            Hub.status.update{it.copy(recording=file.name,recordingBytes=recorded)}
+            Hub.log("IQ recording (${iq.label}): ${file.name}")
     }
-    private fun closeRecording(){synchronized(fileLock){runCatching{recording?.close()};if(recordFile!=null)Hub.log("IQ recording complete · $recorded bytes");recording=null;recordFile=null;Hub.status.value=Hub.status.value.copy(recording="")}}
+    private fun closeRecording() {
+        synchronized(fileLock) {
+            val file = recordFile ?: return
+            try {
+                recording?.close()
+                if (recorded > 0 && file.length() == recorded) {
+                    Hub.finishedIq.value = file
+                    Hub.log("IQ recording complete · $recorded bytes")
+                } else Hub.notice.value = "No complete IQ recording was saved"
+            } catch (e: Exception) {
+                Hub.notice.value = e.message ?: "Could not finish IQ recording"
+            } finally {
+                recording = null
+                recordFile = null
+                Hub.status.value = Hub.status.value.copy(recording = "")
+            }
+        }
+    }
     /** One wake lock while receiving: each start (and each resume after a HackRF transmission) took a new 24 h lock without releasing the last, and they stayed held once the app was idle. */
     private fun holdWakeLock(){releaseWakeLock();wake=getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"KAT:rx").apply{acquire(24*60*60*1000L)}}
     private fun releaseWakeLock(){wake?.let{if(it.isHeld)it.release()};wake=null}
