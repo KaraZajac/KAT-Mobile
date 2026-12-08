@@ -73,7 +73,14 @@ import java.util.Locale
 
 @Composable internal fun ArchivedRecord(collection:String,id:String,analysis:AnalysisResult?=null,sourceUri:android.net.Uri?=null,close:()->Unit){
     val context=LocalContext.current;val scope=rememberCoroutineScope()
-    val c by produceState<Capture?>(null,collection,id){runCatching{withContext(Dispatchers.IO){Hub.library?.get(id,collection)}}.onSuccess{value=it}.onFailure{Hub.notice.value="Could not open recording: "+it.message}}
+    val c by produceState<Capture?>(null,collection,id){
+        val result=withContext(Dispatchers.IO){runCatching{
+            requireNotNull(Hub.library?.get(id,collection)){"Recording unavailable"}
+        }}
+        withContext(Dispatchers.Main.immediate){
+            result.onSuccess{value=it}.onFailure{Hub.notice.value="Could not open recording: "+it.message}
+        }
+    }
     var clipPath by rememberSaveable(id){mutableStateOf<String?>(null)}
     var reviewClip by rememberSaveable(id){mutableStateOf(false)}
     clipPath?.let { path ->
