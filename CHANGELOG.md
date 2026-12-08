@@ -2,12 +2,16 @@
 
 All notable changes to KAT Mobile are documented here.
 
-## [Unreleased]
+## [1.41.0] - 2026-12-07
+
+Released together with KAT 1.41.0, whose receive core it carries: KAT Mobile reads every protocol desktop KAT reads. It also brings HackRF capture, Auto IQ and signal analysis, and a departure check for Long Range Remote RX, by AcidCooKie (#8, #9). Versions 1.40.3 and 1.40.4 were not released on their own; their changes are here.
+
+### Receive core: KAT 1.41.0
 
 - **Receive core updated from KAT 1.39.0 to KAT 1.41.0.** KAT Mobile reads every protocol desktop KAT reads: all 170 decoders. New since the 1.39.0 core: **HT680** (Holtek HT680 tri-state gate and garage remotes) and Chamberlain / LiftMaster remotes with a **3-position (tri-state) DIP switch** (read by Cham_Code).
 - **BMW FZV receptions are now shown.** The decoder never checks its encrypted frame, but it was missing from KAT's no-checksum list, so every BMW FZV reception was treated as a failed check and hidden. Fixed in KAT itself.
 
-## [1.40.4] - Unreleased
+### HackRF capture, Auto IQ and signal analysis (by AcidCooKie, #9)
 
 - **IQ recording settings** keep the receiver’s native format (.cs8 on HackRF, .cu8 on RTL-SDR) or record C16 or CF32. Set the pre-roll (up to 5 s, from a rolling buffer capped at 16 MiB), the storage quota and the filename prefix. SigMF metadata and ZIP packaging for export or sharing are optional.
 - **Auto IQ** starts a recording when a block reaches the peak threshold (−60 to 0 dBFS) and prepends the buffered pre-roll; the quiet time closes it, and RX stays armed for the next burst. Each recording gets a UTC timestamp.
@@ -16,7 +20,7 @@ All notable changes to KAT Mobile are documented here.
 - **Individual receptions:** Show receptions lists new arrivals separately, with timestamps, spacing, pulse counts, duration and peak strength when available. Export one reception as JSON; a stored Princeton waveform can also be saved as RAW SUB or KAT FOB.
 - **Remember label** gives an identified command a local name, shown in Latest received signal, in its details and beside the protocol in Signals.
 
-## [1.40.3] - Unreleased
+### Long RX departure check (by AcidCooKie, #8)
 
 - **Leave site** disconnects the setup Bluetooth link, waits for a fresh Flipper status and verifies a new event read from SD over MQTT. The confirmation includes the event number and the phone’s network at the time of receipt.
 - **While you were away** tracks events since the last successful departure check, including those received during the connection, recovered from history, or still missing. Counts persist across restarts and duplicate deliveries count once.
@@ -45,7 +49,7 @@ All notable changes to KAT Mobile are documented here.
 
 ## [1.39.0] - 2026-12-04
 
-A Flipper tab for live reception: USB pulse plots and Bluetooth monitoring (by CooKie).
+A Flipper tab for live reception: USB pulse plots and Bluetooth monitoring (by AcidCooKie).
 
 ### Added
 
@@ -61,7 +65,7 @@ A Flipper tab for live reception: USB pulse plots and Bluetooth monitoring (by C
 - **Record and export.** Record collects complete captures over an interval; save one as a RAW SUB, pick a frame,
   or export the session as CSV. New receiver settings for the activity scale and spectrum range.
 
-By CooKie (@viruskrew, #4).
+By AcidCooKie (@viruskrew, #4).
 
 ## [1.38.3] - 2026-12-04
 
@@ -106,7 +110,7 @@ KAT 1.38.1's receive core: VAG's next code as each remote counts, and no more ph
 ## [1.38.0] - 2026-12-04
 
 Live burst frequencies, a signal library that keeps every capture, waveform comparison and saved IQ
-analyses, contributed by CooKie (@viruskrew, #3), who wrote KAT Mobile.
+analyses, contributed by AcidCooKie (@viruskrew, #3), who wrote KAT Mobile.
 
 ### Added
 
@@ -383,12 +387,12 @@ KAT Mobile transmits, as KAT does, and its version now follows KAT's: its core i
 
 ## [0.8.0] - 2026-11-26
 
-The first release from this repository: CooKie's KAT Mobile RX 0.8.0-en, with KAT 1.29.0's
+The first release from this repository: AcidCooKie's KAT Mobile RX 0.8.0-en, with KAT 1.29.0's
 receive core, now built and tested in CI.
 
 ### Changed
 
-- The application ID is `io.karazajac.katmobile` (CooKie's builds were `app.katmobile`), so it
+- The application ID is `io.karazajac.katmobile` (AcidCooKie's builds were `app.katmobile`), so it
   installs beside those builds instead of conflicting with them. The QA build is
   `io.karazajac.katmobile.qa`.
 - The APK is built on Linux, macOS or Windows: Gradle finds cargo on its own and links the receive

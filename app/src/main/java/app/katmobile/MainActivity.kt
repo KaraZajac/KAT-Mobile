@@ -541,7 +541,7 @@ class MainActivity:ComponentActivity(){
                 Row(verticalAlignment=Alignment.CenterVertically){
                     Text("KAT",fontSize=23.sp,fontWeight=FontWeight.Black);ActivityDot(attached||status.running);Text("MOBILE",fontSize=19.sp,letterSpacing=1.sp)
                 }
-                Text("coded by CooKie",color=Dim,fontFamily=MeterFont,fontSize=10.sp)
+                Text("coded by AcidCooKie",color=Dim,fontFamily=MeterFont,fontSize=10.sp)
             }
             if(attached&&tab==0)IconButton(onClick={update(look.copy(muted=!look.muted))}){Icon(if(look.muted)Icons.Outlined.VolumeOff else Icons.Outlined.VolumeUp,if(look.muted)"Unmute alerts" else "Mute alerts")}
             val flipperConnected=(bluetooth && (btReady || pocketActive && flipperLive)) || (!bluetooth && usbReady)
@@ -995,7 +995,7 @@ internal fun captureChannel(c:Capture):String{
             Column(Modifier.fillMaxWidth().padding(18.dp),horizontalAlignment=Alignment.CenterHorizontally){
                 Text("Thank you",color=Cyan,fontFamily=FontFamily.Serif,fontStyle=androidx.compose.ui.text.font.FontStyle.Italic,fontSize=21.sp)
                 Text("Thank you, Kara, for supporting me in developing the Android app.",textAlign=androidx.compose.ui.text.style.TextAlign.Center,fontSize=13.sp)
-                Spacer(Modifier.height(6.dp));Text("CooKie",color=Green,fontFamily=FontFamily.Serif,fontWeight=FontWeight.Bold,letterSpacing=1.sp)
+                Spacer(Modifier.height(6.dp));Text("AcidCooKie",color=Green,fontFamily=FontFamily.Serif,fontWeight=FontWeight.Bold,letterSpacing=1.sp)
             }
         }}
     }
@@ -1003,7 +1003,9 @@ internal fun captureChannel(c:Capture):String{
 
 @Composable private fun WhatsNew(close:()->Unit){
     AlertDialog(onDismissRequest=close,title={Text("What's new · ${BuildConfig.VERSION_NAME}")},text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)){
-        Text("1.40.4 · IQ clips and named signals",color=Green,fontWeight=FontWeight.Bold)
+        Text("1.41.0 · Every KAT protocol",color=Green,fontWeight=FontWeight.Bold)
+        Text("The receive core now comes from KAT 1.41.0, released together with this version: all 170 of KAT's decoders. New are HT680 (Holtek HT680 tri-state gate and garage remotes) and Chamberlain / LiftMaster remotes with a 3-position DIP switch, and BMW FZV receptions are no longer hidden as failed checks.")
+        Text("1.41.0 · IQ clips and named signals",color=Green,fontWeight=FontWeight.Bold)
         Text("IQ recording settings",color=Cyan,fontWeight=FontWeight.Bold)
         Text("Keep the receiver’s native format (.cs8 on HackRF, .cu8 on RTL-SDR), or record C16 or CF32. Set the pre-roll, storage quota and filename prefix. SigMF metadata and ZIP packaging for export or sharing are optional.")
         Text("Auto IQ",color=Cyan,fontWeight=FontWeight.Bold)
@@ -1016,7 +1018,7 @@ internal fun captureChannel(c:Capture):String{
         Text("Show receptions lists new arrivals separately, with timestamps, spacing, pulse counts, duration and peak strength when available. Export one reception as JSON. A stored Princeton waveform can also be saved as RAW SUB or KAT FOB.")
         Text("Remember label",color=Cyan,fontWeight=FontWeight.Bold)
         Text("Give an identified command a local name. It appears in Latest received signal, in its details and beside the protocol in the Signals list. Other buttons can have their own names.")
-        Text("1.40.3 · Check your receiver before leaving",color=Green,fontWeight=FontWeight.Bold)
+        Text("1.41.0 · Check your receiver before leaving",color=Green,fontWeight=FontWeight.Bold)
         Text("Leave site disconnects Bluetooth and waits for a fresh receiver status. Trigger one new event to see its SD record number and the phone’s network when it arrives over MQTT.")
         Text("While you were away",color=Cyan,fontWeight=FontWeight.Bold)
         Text("After a successful check, follow new events from that point. See how many arrived during the connection, how many were recovered from history and how many are still missing. The summary survives closing and reopening the app.")
@@ -1046,7 +1048,7 @@ internal fun captureChannel(c:Capture):String{
         Text("VAG: the next code as the remote counts",color=Green,fontWeight=FontWeight.Bold)
         Text("\"Send next code\" moved a VAG remote's counter 3 a press, as only the Audi A3's remotes do. A 2018 Audi Q3, Passats, the Golf 4 and Skoda and Seat remotes move it 1 and now get the code they send next. And about one A3 press in five is no longer shown as a remote with a random serial.")
         Text("Live frequencies, a signal library and IQ analysis",color=Green,fontWeight=FontWeight.Bold)
-        Text("By CooKie. Receive shows the carrier or burst centre each press was heard on, and the spectrum keeps short bursts, with peak hold, a marker and tuning to it. Every capture stays in an encrypted library on the phone after it leaves the recent session: search it, group it by protocol, compare two waveforms, export one again. IQ analyses are saved and can be reopened. Themes, detection alerts, shortcuts, searchable settings and an About tab.")
+        Text("By AcidCooKie. Receive shows the carrier or burst centre each press was heard on, and the spectrum keeps short bursts, with peak hold, a marker and tuning to it. Every capture stays in an encrypted library on the phone after it leaves the recent session: search it, group it by protocol, compare two waveforms, export one again. IQ analyses are saved and can be reopened. Themes, detection alerts, shortcuts, searchable settings and an About tab.")
         Text("KAT 1.34.4's receive core",color=Green,fontWeight=FontWeight.Bold)
         Text("Updated to KAT 1.34.4's core. KAT 1.34.4 transmits at the captured remote's clock and keeps the Fiat V1 key the same across a counter wrap, both on the desktop; KAT Mobile tracks the same receive core.")
         Text("Faster start with a big saved session",color=Green,fontWeight=FontWeight.Bold)
@@ -1094,7 +1096,7 @@ internal fun captureChannel(c:Capture):String{
         Text("Android scope",color=Green,fontWeight=FontWeight.Bold)
         Text("This is a receive-only Android adaptation. Desktop TX/replay, key recovery, per-remote Nissan tagging, additional radio drivers and terminal tools are not Android features. Existing FOB metadata is preserved.")
         Text("Thanks, Kara",color=Green,fontWeight=FontWeight.Bold)
-        Text("Thank you, Kara, for supporting me in developing the Android app. CooKie")
+        Text("Thank you, Kara, for supporting me in developing the Android app. AcidCooKie")
     }},confirmButton={TextButton(onClick=close){Text("Close")}})
 }
 

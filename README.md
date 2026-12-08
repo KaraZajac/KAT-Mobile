@@ -6,7 +6,7 @@ key fob, gate, garage door and sensor signals with KAT's own code, without a com
 with a HackRF or a Flipper Zero: Replay, and KAT's encoders for "Send next code" and the car and gate
 buttons, a rolling code's counter advancing with every press. Key recovery is not part of the app.
 
-KAT Mobile was written by **CooKie** as an Android adaptation of KAT, and is maintained here as
+KAT Mobile was written by **AcidCooKie** as an Android adaptation of KAT, and is maintained here as
 KAT's official Android app.
 
 ---
@@ -153,7 +153,7 @@ device). Test a transmission on air with a receiver you own (KAT with an RTL-SDR
 
 ## Credits
 
-- **CooKie** — the Android app and its adaptation of KAT's core.
+- **AcidCooKie** ([@viruskrew](https://github.com/viruskrew)) — the Android app and its adaptation of KAT's core.
 - **KAT** — [github.com/KaraZajac/KAT](https://github.com/KaraZajac/KAT), whose decoders follow
   ProtoPirate, Flipper-ARF, doctor-firmware, Momentum, RogueMaster, FoxFW and rtl_433 (see KAT's
   credits).
