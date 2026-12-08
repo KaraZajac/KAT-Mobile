@@ -68,11 +68,13 @@ class StudioUiTest {
             compose.onNodeWithTag("protocol-group-Princeton").performClick()
             val row=hasTestTag("capture-row") and hasText("Princeton")
             compose.waitUntil(15000){compose.onAllNodes(row).fetchSemanticsNodes().size==1}
-            compose.onNode(row).performClick()
-            // ArchivedRecord loads the encrypted waveform on Dispatchers.IO after opening the dialog.
-            val export=hasText("Export SUB") and hasClickAction() and hasAnyAncestor(isDialog())
+            compose.onNode(row).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+            val details=hasTestTag("archived-record-${p.id}")
+            compose.waitUntil(15000){compose.onAllNodes(details).fetchSemanticsNodes().size==1}
+            // Match the exact recording's content, independently of the platform dialog root.
+            val export=hasText("Export SUB") and hasClickAction() and hasAnyAncestor(details)
             compose.waitUntil(15000){compose.onAllNodes(export).fetchSemanticsNodes().isNotEmpty()}
-            compose.onNode(export).assertIsDisplayed().assertIsEnabled()
+            compose.onNode(export).performScrollTo().assertIsDisplayed().assertIsEnabled()
             compose.onNodeWithText("Close").performClick()
             SignalLibrary(ctx).use{store->
                 val saved=store.get(p.id)!!

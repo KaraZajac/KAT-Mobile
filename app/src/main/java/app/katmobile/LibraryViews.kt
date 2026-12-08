@@ -101,7 +101,7 @@ import java.util.Locale
             requireNotNull(context.contentResolver.openOutputStream(uri,"wt")).bufferedWriter().use{it.write(text)}
         }}.onFailure{Hub.notice.value="Export failed: "+it.message}}
     }
-    AlertDialog(onDismissRequest=close,title={Text(c?.protocol?:"Recording")},text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)){
+    AlertDialog(modifier=Modifier.testTag("archived-record-$id"),onDismissRequest=close,title={Text(c?.protocol?:"Recording")},text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)){
         c?.let{r->
             if(collection=="live")SignalHistory(r)
             Text(captureChannel(r)+"  ·  "+r.modulation,color=Cyan)
