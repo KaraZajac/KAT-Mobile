@@ -191,23 +191,24 @@ object Hub {
             val s=settings.value;var receiver:ReceivePipeline?=null
             try{
                 val name=context.contentResolver.query(uri,arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),null,null,null)?.use{if(it.moveToFirst())it.getString(0)else""}.orEmpty().ifBlank{uri.lastPathSegment.orEmpty()}
-                // 16-bit files too (a PortaPack .C16): read as 8-bit they analyzed to garbage, reported as complete.
-                require(listOf(".cf32",".c16",".cs16").none{name.endsWith(it,true)}){"This version analyzes 8-bit IQ files (CS8, CU8, a PortaPack .C8)"}
-                val unsigned=name.endsWith(".cu8",true)
-                val iqFormat=if(unsigned)IqFormat.CU8 else IqFormat.CS8
+                val iqFormat=IqFormat.fromName(name) ?: IqFormat.CS8
                 val spec=StateFormat.iqSpec(name,s)
                 val counts=mutableMapOf<String,Int>();val measurements=mutableMapOf<String,SignalMeasurement>();var totalBytes=0L
-                val engine=ReceivePipeline(s.copy(sampleRate=spec.rate,frequency=spec.target),spec.offsetHz,iqFormat,"IQ file"){c->library?.put(c,heard=totalBytes*500/spec.rate,collection=batch);counts[c.protocol]=(counts[c.protocol]?:0)+1;measurements[c.protocol]=SignalMeasurement(c.heardFrequency,c.modulation,c.pulses.size,c.durationUs);add(c)};receiver=engine
+                val engine=ReceivePipeline(s.copy(sampleRate=spec.rate,frequency=spec.target),spec.offsetHz,iqFormat,"IQ file"){c->library?.put(c,heard=(totalBytes/iqFormat.bytesPerPair)*1000/spec.rate,collection=batch);counts[c.protocol]=(counts[c.protocol]?:0)+1;measurements[c.protocol]=SignalMeasurement(c.heardFrequency,c.modulation,c.pulses.size,c.durationUs);add(c)};receiver=engine
                 status.value=RadioStatus(device="IQ file",activeSampleRate=spec.rate,frequency=engine.frequency,message="Analyzing: $name")
                 context.contentResolver.openInputStream(uri)!!.use{input->
-                    val buffer=ByteArray(32768);var carry=0;var read=0L;var refreshed=0L
-                    while(true){ensureActive();val n=input.read(buffer,carry,buffer.size-carry);if(n<0){require(carry==0){"The IQ file contains an incomplete sample pair"};break}
-                        val all=n+carry;val length=all and -2;val odd=if(all%2==1)buffer[all-1]else 0.toByte()
-                        read+=length;totalBytes=read;engine.process(buffer,length)
-                        if(System.currentTimeMillis()-refreshed>200){status.value=status.value.copy(bytes=read,powerDb=engine.powerDb,spectrumCenter=spec.target-spec.offsetHz.toLong(),spectrum=Spectrum.fft(buffer,length,unsigned));refreshed=System.currentTimeMillis()}
-                        carry=all%2;if(carry==1)buffer[0]=odd
+                    var refreshed=0L
+                    input.readIqBlocks(iqFormat) { buffer,length ->
+                        ensureActive()
+                        totalBytes+=length
+                        engine.process(buffer,length)
+                        if(System.currentTimeMillis()-refreshed>200) {
+                            status.value=status.value.copy(bytes=totalBytes,powerDb=engine.powerDb,
+                                spectrumCenter=spec.target-spec.offsetHz.toLong(),spectrum=Spectrum.fft(buffer,length,iqFormat))
+                            refreshed=System.currentTimeMillis()
+                        }
                     }
-                };engine.flush();val previous=AnalysisHistory.read(context,uri)?.collection;AnalysisHistory.save(context,uri,AnalysisResult(name,totalBytes,spec.rate,spec.target,counts.toMap(),measurements.toMap(),batch,true));complete=true;previous?.let{library?.drop(it)};log("IQ analysis complete");status.value=status.value.copy(message="IQ analysis is complete")
+                };engine.flush();val previous=AnalysisHistory.read(context,uri)?.collection;AnalysisHistory.save(context,uri,AnalysisResult(name,totalBytes,spec.rate,spec.target,counts.toMap(),measurements.toMap(),batch,true,totalBytes/iqFormat.bytesPerPair));complete=true;previous?.let{library?.drop(it)};log("IQ analysis complete");status.value=status.value.copy(message="IQ analysis is complete")
             }catch(_:CancellationException){log("IQ analysis canceled")}
             catch(e:Exception){notice.value=e.message?:"Could not read the IQ file"}
             finally{if(!complete)runCatching{library?.drop(batch)};receiver?.close();offlineBusy.value=false;persist()}

@@ -19,7 +19,9 @@ import java.util.Locale
 
 /** Only compact counts are retained. No second copy of the IQ or captured payloads. */
 internal data class SignalMeasurement(val frequency:Long,val modulation:String,val pulses:Int,val duration:Long)
-internal data class AnalysisResult(val name:String,val bytes:Long,val rate:Int,val frequency:Long,val counts:Map<String,Int>,val measurements:Map<String,SignalMeasurement>?=null,val collection:String?=null,val timed:Boolean=false)
+internal data class AnalysisResult(val name:String,val bytes:Long,val rate:Int,val frequency:Long,val counts:Map<String,Int>,val measurements:Map<String,SignalMeasurement>?=null,val collection:String?=null,val timed:Boolean=false,val samplePairs:Long?=null) {
+    val durationSeconds get()=(samplePairs ?: (bytes/2)).toDouble()/rate
+}
 internal object AnalysisHistory {
     private val changes = MutableStateFlow(0L)
     val revision = changes.asStateFlow()
@@ -49,7 +51,7 @@ internal object AnalysisHistory {
         Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)){
             Text(result.name,fontFamily=MeterFont,color=Cyan)
             Text(String.format(Locale.US,"%.3f MHz  ·  %.2f MS/s",result.frequency/1e6,result.rate/1e6))
-            Text(String.format(Locale.US,"%.2f s  ·  %,d bytes",result.bytes/(2.0*result.rate),result.bytes),color=Dim)
+            Text(String.format(Locale.US,"%.2f s  ·  %,d bytes",result.durationSeconds,result.bytes),color=Dim)
             HorizontalDivider()
             Text("${result.counts.values.sum()} detections",style=MaterialTheme.typography.titleLarge)
             if(result.timed)DetectionTimeline(result){record=it}

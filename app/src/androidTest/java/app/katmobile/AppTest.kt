@@ -130,6 +130,35 @@ class AppTest {
             compose.onNodeWithText("LIVE CAPTURES").assertExists();compose.onNodeWithText("Start RX").assertExists();Thread.sleep(1500);capture("04-landscape")
         }finally{compose.runOnIdle{compose.activity.requestedOrientation=original}}
     }
+    @Test fun archiveDecodesTheSameRecordingInThreeFormats() {
+        val context=compose.activity
+        val samples=princetonIq(80000.0)
+        var reference:List<Pair<String,Long>>?=null
+        for(ext in listOf("cs8","C16","cf32")) {
+            val format=requireNotNull(IqFormat.fromName("test.$ext"))
+            val file=File(context.filesDir,"kat_433920000Hz_2000000sps_compare.$ext")
+            val uri=android.net.Uri.fromFile(file)
+            try {
+                val data=java.nio.ByteBuffer.allocate(samples.size / 2 * format.bytesPerPair)
+                    .order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                for(value in samples) when(format) {
+                    IqFormat.CS16 -> data.putShort((value.toInt()*256).toShort())
+                    IqFormat.CF32 -> data.putFloat(value/128f)
+                    else -> data.put(value)
+                }
+                file.writeBytes(data.array())
+                compose.runOnIdle { Hub.configure(RadioSettings()); Hub.analyze(context,uri) }
+                compose.waitUntil(15000) { !Hub.offlineBusy.value }
+                val result=requireNotNull(AnalysisHistory.read(context,uri))
+                assertEquals(file.length(),result.bytes)
+                assertEquals(samples.size/4_000_000.0,result.durationSeconds,0.0000001)
+                val rows=Hub.library!!.timeline(requireNotNull(result.collection),0)
+                    .map { it.protocol to it.heard }
+                assertTrue(rows.any { "Princeton" in it.first })
+                if(reference==null) reference=rows else assertEquals(reference,rows)
+            } finally { AnalysisHistory.remove(context,uri);file.delete() }
+        }
+    }
     @Test fun offlineIqUsesActualSamplesAndDoesNotClaimUsbReception(){
         val file=File(compose.activity.filesDir,"kat_433920000Hz_2000000sps_test.cs8")
         file.writeBytes(princetonIq(80000.0))

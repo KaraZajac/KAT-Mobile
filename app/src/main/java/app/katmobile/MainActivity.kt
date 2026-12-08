@@ -1003,7 +1003,7 @@ internal fun captureChannel(c:Capture):String{
     var reportKey by rememberSaveable{mutableStateOf<String?>(null)}
     remember(reportKey){reportKey?.let{AnalysisHistory.read(context,android.net.Uri.parse(it))}}?.let{AnalysisView(it){reportKey=null}}
     val settings by Hub.settings.collectAsStateWithLifecycle()
-    val files=remember(refresh,status.recording){File(context.getExternalFilesDir(null),"recordings").listFiles().orEmpty().filter{it.extension in listOf("cs8","cu8")}.sortedByDescending{it.lastModified()}}
+    val files=remember(refresh,status.recording){File(context.getExternalFilesDir(null),"recordings").listFiles().orEmpty().filter{it.isFile && IqFormat.fromName(it.name)!=null}.sortedByDescending{it.lastModified()}}
     // The recording the picker is open for, by path: kept when the activity is recreated meanwhile (it was
     // lost, and the picked file left empty).
     var selected by rememberSaveable{mutableStateOf<String?>(null)};var busy by remember{mutableStateOf(false)}
@@ -1029,7 +1029,7 @@ internal fun captureChannel(c:Capture):String{
     val iqImport=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->if(uri!=null)runCatching{Hub.analyze(context,uri);imported=uri.toString()}.onFailure{Hub.notice.value=it.message.orEmpty()}}
     val export=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")){uri->val file=selected?.let(::File);selected=null;if(uri!=null&&file!=null)scope.launch{busy=true;try{withContext(Dispatchers.IO){context.contentResolver.openOutputStream(uri,"wt")!!.use{out->file.inputStream().use{it.copyTo(out)}}};Hub.notice.value="IQ recording exported"}catch(e:Exception){Hub.notice.value=e.message?:"Export failed"}finally{busy=false}}}
     LazyColumn(verticalArrangement=Arrangement.spacedBy(12.dp),contentPadding=PaddingValues(bottom=20.dp)){
-        item{Text("IQ archive",fontSize=28.sp,fontWeight=FontWeight.Bold);Text("CS8 / CU8 · raw complex samples",color=Dim,fontSize=12.sp);Row{TextButton(onClick={refresh++}){Text("Refresh")};TextButton(onClick={if(offline)Hub.cancelAnalysis()else iqImport.launch(arrayOf("*/*"))},enabled=!status.running){Text(if(offline)"Cancel analysis"else"Analyze IQ file")}}}
+        item{Text("IQ archive",fontSize=28.sp,fontWeight=FontWeight.Bold);Text("CS8 / CU8 / C16 / CF32 · raw complex samples",color=Dim,fontSize=12.sp);Row{TextButton(onClick={refresh++}){Text("Refresh")};TextButton(onClick={if(offline)Hub.cancelAnalysis()else iqImport.launch(arrayOf("*/*"))},enabled=!status.running){Text(if(offline)"Cancel analysis"else"Analyze IQ file")}}}
         if(status.radioKind!=RadioKind.FLIPPER)item{RecordingBudget(if(status.running)status.activeSampleRate else settings.sampleRate,settings.recordingQuotaMb,status.recordingBytes,status.recording.isNotBlank())}
         if(importedReport!=null)item{OutlinedButton(onClick={reportKey=imported}){Text("View analysis · "+importedReport.name)}}
         if(files.isEmpty())item{EmptyState("No IQ recordings","Enable recording during USB reception.")}

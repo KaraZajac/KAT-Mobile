@@ -72,7 +72,7 @@ import kotlin.math.abs
     val marks by produceState(emptyList<LibraryRow>(),collection,page){value=withContext(Dispatchers.IO){Hub.library?.timeline(collection,page).orEmpty()}}
     if(marks.isEmpty())return
     val shown=marks.take(50)
-    val duration=(result.bytes*500.0/result.rate).coerceAtLeast(1.0)
+    val duration=(result.durationSeconds*1000.0).coerceAtLeast(1.0)
     val ink=Cyan
     Text("Detection timeline · approximate times",style=MaterialTheme.typography.titleMedium)
     Canvas(Modifier.fillMaxWidth().height(52.dp).background(Bg).pointerInput(shown,duration){
