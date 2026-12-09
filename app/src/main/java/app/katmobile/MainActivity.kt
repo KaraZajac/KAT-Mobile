@@ -1020,6 +1020,10 @@ internal fun captureChannel(c:Capture):String{
 
 @Composable private fun WhatsNew(close:()->Unit){
     AlertDialog(onDismissRequest=close,title={Text("What's new · ${BuildConfig.VERSION_NAME}")},text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)){
+        Text("1.42.2 · PSA key search",color=Green,fontWeight=FontWeight.Bold)
+        Text("An undecrypted PSA (Peugeot, Citroën) remote's key is searched in the background, as desktop KAT does: a 2016 Peugeot 208 and the other TEA-mode PSA remotes read with their serial, button and counter, and can be sent. Each new frame takes a few seconds; the switch is in Settings, SIGNAL / DETECTION.")
+        Text("Sent as the remote sends",color=Cyan,fontWeight=FontWeight.Bold)
+        Text("Send next code and the car buttons keep the recorded remote's clock. A fast PSA remote such as the 208 goes out at its own half bit, and Send next code keeps a PSA remote's button: an Unlock was sent as Lock.")
         Text("1.42.0 · Car keys and transmit over Bluetooth",color=Green,fontWeight=FontWeight.Bold)
         Text("With KAT Pocket Remote 0.13 on the Flipper, every remote KAT reads arrives over Bluetooth, car keys and 2-FSK remotes included. Dual RX now decodes both radios: an AM/OOK remote from one, a 2-FSK remote from the other. Without a HackRF or a USB Flipper, Replay, the car buttons and Send next code go out through the Flipper.")
         Text("Fixed",color=Cyan,fontWeight=FontWeight.Bold)

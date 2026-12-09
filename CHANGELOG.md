@@ -2,9 +2,9 @@
 
 All notable changes to KAT Mobile are documented here.
 
-## [Unreleased]
+## [1.42.2] - 2026-12-08
 
-PSA (Peugeot, Citroën) as KAT 1.42.1 and 1.42.2 have it, and PSA's key search: a 2016 Peugeot 208 and the other TEA-mode PSA remotes now read and send from the phone.
+PSA (Peugeot, Citroën) as KAT 1.42.1 and 1.42.2 have it, and PSA's key search: a 2016 Peugeot 208 and the other TEA-mode PSA remotes now read and send from the phone. The receive core is KAT 1.42.2's, and the version follows it (there is no KAT Mobile 1.42.1).
 
 ### Added
 
