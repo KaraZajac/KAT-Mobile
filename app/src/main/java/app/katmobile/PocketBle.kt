@@ -84,7 +84,14 @@ internal object PocketBle {
 
     private var startGate = CompletableDeferred<Unit>()
 
-    fun beginReception() { if (ready.value) startGate.complete(Unit) }
+    fun beginReception(context: android.content.Context) {
+        if (!ready.value) return
+        if (ConnectedRx.appearance(context).backgroundRx) {
+            try { context.startForegroundService(android.content.Intent(context, ConnectedBleService::class.java)) }
+            catch (e: RuntimeException) { Hub.notice.value=e.message ?: "Background RX unavailable"; return }
+        }
+        startGate.complete(Unit)
+    }
 
     private suspend fun awaitReception(checkLink: () -> Unit) {
 
@@ -211,7 +218,8 @@ internal object PocketBle {
 
         startGate = CompletableDeferred()
 
-        val link = BleLink(activity.applicationContext)
+        val app = activity.applicationContext
+        val link = BleLink(app)
 
         val job = CoroutineScope(Dispatchers.IO).launch(start = CoroutineStart.LAZY) {
 
@@ -667,7 +675,7 @@ internal object PocketBle {
 
             } catch (e: CancellationException) { throw e }
 
-            catch (e: Exception) { android.util.Log.w("PocketBle","Receiver session stopped",e); Hub.notice.value = e.cause?.message ?: e.message ?: "Pocket RPC timed out. Return to Pocket Home and reconnect." }
+            catch (e: Exception) { ConnectedRx.interrupted(app); android.util.Log.w("PocketBle","Receiver session stopped",e); Hub.notice.value = e.cause?.message ?: e.message ?: "Pocket RPC timed out. Return to Pocket Home and reconnect." }
 
             finally {
 
@@ -682,6 +690,7 @@ internal object PocketBle {
                 remoteLink = null
                 txLink = null
                 link.close()
+                app.stopService(android.content.Intent(app, ConnectedBleService::class.java))
                 dualAvailable.value=false
                 streamCapable.value=null
                 txCapable.value=false

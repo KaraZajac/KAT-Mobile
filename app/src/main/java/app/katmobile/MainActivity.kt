@@ -151,8 +151,14 @@ class MainActivity:ComponentActivity(){
         }catch(e:Exception){Hub.notice.value=e.message?:"USB is unavailable"}
     }
     override fun onSaveInstanceState(out:Bundle){super.onSaveInstanceState(out);out.putString("incomingZip",incomingZip?.toString())}
-    override fun onDestroy(){PocketBle.stop();unregisterReceiver(receiver);super.onDestroy()}
-    override fun onStop(){super.onStop();Hub.persist()}
+    override fun onStart(){super.onStart();ConnectedRx.visible=true}
+    override fun onDestroy(){if(isFinishing || !ConnectedRx.appearance(this).backgroundRx || PocketBle.ready.value)PocketBle.stop();unregisterReceiver(receiver);super.onDestroy()}
+    override fun onStop(){super.onStop();ConnectedRx.visible=false
+        if(!isChangingConfigurations && !ConnectedRx.appearance(this).backgroundRx){
+            if(PocketBle.active.value)PocketBle.stop()
+            else if(Hub.status.value.running && Hub.status.value.radioKind==RadioKind.FLIPPER)RadioService.action(this,"STOP")
+        }
+        Hub.persist()}
 }
 
 @Composable private fun Frame(title:String,modifier:Modifier=Modifier,content:@Composable ColumnScope.()->Unit){
@@ -221,7 +227,7 @@ class MainActivity:ComponentActivity(){
         onDispose{context.unregisterReceiver(watcher);lifecycle.removeObserver(observer)}
     }
     val alerts=rememberUpdatedState(look)
-    LaunchedEffect(Unit){Hub.detections.collect{isNew->val a=alerts.value;if(!a.unique||isNew)alertSignal(context,a)}}
+    LaunchedEffect(Unit){Hub.detections.collect{isNew->val a=alerts.value;if((ConnectedRx.visible || Hub.status.value.radioKind!=RadioKind.FLIPPER) && (!a.unique||isNew))alertSignal(context,a)}}
     if(quick)AlertDialog(onDismissRequest={quick=false},title={Text("Display & alerts")},text={Column(Modifier.verticalScroll(rememberScrollState())){AppearanceControls()}},confirmButton={TextButton(onClick={quick=false}){Text("Done")}})
     var tab by rememberSaveable{mutableIntStateOf(0)}
     val iqReport by Hub.openedIqReport.collectAsStateWithLifecycle()
@@ -675,7 +681,7 @@ class MainActivity:ComponentActivity(){
                             enabled=(pocketActive || !status.running) && !recording.active && !status.transmitting && !offline){
                             Text(if(pocketActive)"Disconnect" else "Connect")
                         }
-                        Button(onClick={if(flipperLive) stopReceiver() else if(bluetooth) PocketBle.beginReception() else usbFlipper?.let(pickDevice)},
+                        Button(onClick={if(flipperLive) stopReceiver() else if(bluetooth) PocketBle.beginReception(context) else usbFlipper?.let(pickDevice)},
                             enabled=flipperLive || (connected && !status.running && !status.transmitting && !offline)){
                             Text(if(flipperLive)"Stop RX" else "Start RX")
                         }
@@ -966,6 +972,10 @@ internal fun captureChannel(c:Capture):String{
             Text("Direct USB OTG for RTL2832U dongles with R820T / R820T2 / R828D tuners (including RTL-SDR Blog V3/V4). Keep Bias-Tee OFF unless powering an active LNA/antenna; DC-shorted antennas may damage the dongle.",color=Dim,fontSize=11.sp)
         }}
         if(matches("FLIPPER ZERO external probe unknown protocols USB Bluetooth spectrum display scale peak sensitivity gain pulses RSSI recording"))item{Frame("FLIPPER ZERO",Modifier.testTag("flipper-settings")){
+            Toggle("Keep connected RX running in background",look.backgroundRx,!running){update(look.copy(backgroundRx=it))}
+            Toggle("Notify on background reception",look.backgroundNotice,look.backgroundRx){update(look.copy(backgroundNotice=it))}
+            Toggle("Detection vibration",look.vibration,true){update(look.copy(vibration=it))}
+            Text("While connected over USB or Bluetooth, detections go to Signals even with the screen locked. Alerts follow your mute and new-signals-only settings.",color=Dim,fontSize=12.sp)
             Choice("USB activity scale",if(look.usbPlotCeiling>0) look.usbPlotCeiling.toString() else "Auto",listOf("Auto","100","300","1000"),true){update(look.copy(usbPlotCeiling=it.toIntOrNull() ?: 0))}
             Choice("Pulse spectrum range (relative dB)",(look.pulseRangeDb.takeIf{it in listOf(30,60,90)} ?: 60).toString(),listOf("30","60","90"),true){update(look.copy(pulseRangeDb=it.toInt()))}
             Text("USB scale sets the top of the activity graph in pulses per update. Spectrum range sets the depth below the strongest band. Both apply immediately and only change the display.",color=Dim,fontSize=12.sp)

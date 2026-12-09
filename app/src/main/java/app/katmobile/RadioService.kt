@@ -40,7 +40,7 @@ class RadioService:Service() {
     /** A probe of a Flipper Zero (Settings, FLIPPER ZERO): its own short session. */
     private var probeJob:Job?=null
     override fun onBind(intent:Intent?)=null
-    override fun onCreate(){super.onCreate();Hub.initialize(this);getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel("radio","USB radio reception",NotificationManager.IMPORTANCE_LOW))}
+    override fun onCreate(){super.onCreate();Hub.initialize(this);ConnectedRx.monitor(this,scope,bluetooth=false);getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel("radio","USB radio reception",NotificationManager.IMPORTANCE_LOW))}
     override fun onStartCommand(intent:Intent?,flags:Int,startId:Int):Int {
         val action=intent?.action
         if(action in FOREGROUND_ACTIONS){
@@ -243,7 +243,7 @@ class RadioService:Service() {
                     }
                 }
             }catch(_:CancellationException){}
-            catch(e:Exception){Hub.log("RX stopped: ${e.message}");Hub.notice.value=e.message?:"Flipper Zero reception interrupted"}
+            catch(e:Exception){Hub.log("RX stopped: ${e.message}");Hub.notice.value=e.message?:"Flipper Zero reception interrupted";if(isActive)ConnectedRx.interrupted(this@RadioService)}
             finally{
                 LedRecording.stop()
                 flipperReceiving=null
@@ -475,6 +475,10 @@ class RadioService:Service() {
     /** One wake lock while receiving: each start (and each resume after a HackRF transmission) took a new 24 h lock without releasing the last, and they stayed held once the app was idle. */
     private fun holdWakeLock(){releaseWakeLock();wake=getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"KAT:rx").apply{acquire(24*60*60*1000L)}}
     private fun releaseWakeLock(){wake?.let{if(it.isHeld)it.release()};wake=null}
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        if (flipperReceiving != null) { job?.cancel(); stopSelf() }
+        super.onTaskRemoved(rootIntent)
+    }
     override fun onDestroy(){radio?.stop();job?.cancel();scope.cancel();closeRecording();releaseWakeLock();super.onDestroy()}
     companion object {
         /** The actions that start foreground work. STOP and RECORD only act on a running service: sent with startForegroundService, a new instance for them would have to call startForeground() or Android crashes the app (a second tap on Stop while reception winds down did). */
