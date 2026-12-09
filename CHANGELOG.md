@@ -2,9 +2,9 @@
 
 All notable changes to KAT Mobile are documented here.
 
-## [Unreleased]
+## [1.42.0] - 2026-12-08
 
-Every remote KAT reads now arrives over Bluetooth, car keys included, and everything KAT sends can go out over Bluetooth. This needs KAT Pocket Remote 0.13 on the Flipper.
+Every remote KAT reads now arrives over Bluetooth, car keys included, and everything KAT sends can go out over Bluetooth. This needs KAT Pocket Remote 0.13 on the Flipper. The receive core is still KAT 1.41.0's.
 
 ### Added
 

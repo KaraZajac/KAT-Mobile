@@ -1020,6 +1020,10 @@ internal fun captureChannel(c:Capture):String{
 
 @Composable private fun WhatsNew(close:()->Unit){
     AlertDialog(onDismissRequest=close,title={Text("What's new · ${BuildConfig.VERSION_NAME}")},text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)){
+        Text("1.42.0 · Car keys and transmit over Bluetooth",color=Green,fontWeight=FontWeight.Bold)
+        Text("With KAT Pocket Remote 0.13 on the Flipper, every remote KAT reads arrives over Bluetooth, car keys and 2-FSK remotes included. Dual RX now decodes both radios: an AM/OOK remote from one, a 2-FSK remote from the other. Without a HackRF or a USB Flipper, Replay, the car buttons and Send next code go out through the Flipper.")
+        Text("Fixed",color=Cyan,fontWeight=FontWeight.Bold)
+        Text("After a Bluetooth Flipper had been connected, nothing could be sent, not even through a HackRF or a USB Flipper, until the app restarted. Transmissions now go to a HackRF first, then a USB Flipper, then a Flipper on Bluetooth.")
         Text("1.41.0 · Every KAT protocol",color=Green,fontWeight=FontWeight.Bold)
         Text("The receive core now comes from KAT 1.41.0, released together with this version: all 170 of KAT's decoders. New are HT680 (Holtek HT680 tri-state gate and garage remotes) and Chamberlain / LiftMaster remotes with a 3-position DIP switch, and BMW FZV receptions are no longer hidden as failed checks.")
         Text("1.41.0 · IQ clips and named signals",color=Green,fontWeight=FontWeight.Bold)
