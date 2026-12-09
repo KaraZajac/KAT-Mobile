@@ -72,6 +72,8 @@ class MainActivity:ComponentActivity(){
     private val probePermissionAction="app.katmobile.USB_PERMISSION_PROBE"
     private val deviceChoices=kotlinx.coroutines.flow.MutableStateFlow<List<android.hardware.usb.UsbDevice>>(emptyList())
     private val receiver=object:BroadcastReceiver(){override fun onReceive(context:Context,intent:Intent){
+        // Locked with one of KAT Mobile's own screens open: onStop has come and gone, so this is the leaving.
+        if(intent.action==Intent.ACTION_SCREEN_OFF){if(ownScreen)leftApp();return}
         if(intent.action==permissionAction||intent.action==txPermissionAction||intent.action==probePermissionAction){
             @Suppress("DEPRECATION")val device=intent.getParcelableExtra<android.hardware.usb.UsbDevice>(UsbManager.EXTRA_DEVICE)
             if(device==null||!getSystemService(UsbManager::class.java).hasPermission(device)){Hub.pendingTx.set(null);Hub.notice.value="USB permission was not granted"}
@@ -90,7 +92,7 @@ class MainActivity:ComponentActivity(){
     private val notifications=registerForActivityResult(ActivityResultContracts.RequestPermission()){}
     override fun onCreate(savedInstanceState:Bundle?){super.onCreate(savedInstanceState);Hub.initialize(this)
         if(!NativeDecoder.available)Hub.notice.value="The native KAT core could not be loaded. Only basic decoders are available; check the APK architecture."
-        val filter=IntentFilter().apply{addAction(permissionAction);addAction(txPermissionAction);addAction(probePermissionAction)}
+        val filter=IntentFilter().apply{addAction(permissionAction);addAction(txPermissionAction);addAction(probePermissionAction);addAction(Intent.ACTION_SCREEN_OFF)}
         androidx.core.content.ContextCompat.registerReceiver(this,receiver,filter,androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
         // The saved session is read off the main thread (Hub.startLoad); nothing can change it until it is in.
         if(savedInstanceState==null) acceptZip(intent)
@@ -151,13 +153,32 @@ class MainActivity:ComponentActivity(){
         }catch(e:Exception){Hub.notice.value=e.message?:"USB is unavailable"}
     }
     override fun onSaveInstanceState(out:Bundle){super.onSaveInstanceState(out);out.putString("incomingZip",incomingZip?.toString())}
-    override fun onStart(){super.onStart();ConnectedRx.visible=true}
+    /**
+     * KAT Mobile opened a screen of its own (a file picker, the share sheet, a permission or Bluetooth
+     * switch-on request): going to it is not leaving the app, so Flipper RX goes on even with "Keep connected
+     * RX running in background" off. It stopped on every Import, Export and "Open from phone" (a Bluetooth
+     * Flipper had to be connected again). Every launch from this activity, a result launcher's included,
+     * comes through here. Cleared when the activity resumes (a dialog that covers only part of it never stops
+     * it); locking the phone while such a screen is open still counts as leaving (the receiver's SCREEN_OFF).
+     */
+    private var ownScreen=false
+    @Deprecated("Deprecated in Java")
+    @Suppress("DEPRECATION")
+    override fun startActivityForResult(intent:Intent,requestCode:Int,options:Bundle?){
+        ownScreen=true
+        try{super.startActivityForResult(intent,requestCode,options)}catch(e:RuntimeException){ownScreen=false;throw e}
+    }
+    /** "Keep connected RX running in background" off: leaving KAT Mobile, locking the phone included, stops Flipper reception. */
+    private fun leftApp(){
+        if(ConnectedRx.appearance(this).backgroundRx)return
+        if(PocketBle.active.value)PocketBle.stop()
+        else if(Hub.status.value.running && Hub.status.value.radioKind==RadioKind.FLIPPER)RadioService.action(this,"STOP")
+    }
+    override fun onStart(){super.onStart();ConnectedRx.visible=true;ownScreen=false}
+    override fun onResume(){super.onResume();ownScreen=false}
     override fun onDestroy(){if(isFinishing || !ConnectedRx.appearance(this).backgroundRx || PocketBle.ready.value)PocketBle.stop();unregisterReceiver(receiver);super.onDestroy()}
     override fun onStop(){super.onStop();ConnectedRx.visible=false
-        if(!isChangingConfigurations && !ConnectedRx.appearance(this).backgroundRx){
-            if(PocketBle.active.value)PocketBle.stop()
-            else if(Hub.status.value.running && Hub.status.value.radioKind==RadioKind.FLIPPER)RadioService.action(this,"STOP")
-        }
+        if(!isChangingConfigurations && !ownScreen)leftApp()
         Hub.persist()}
 }
 
@@ -971,11 +992,11 @@ internal fun captureChannel(c:Capture):String{
             Toggle("Bias-Tee (~4.5 V DC)",edit.rtlBiasTee,!running){edit=edit.copy(rtlBiasTee=it)}
             Text("Direct USB OTG for RTL2832U dongles with R820T / R820T2 / R828D tuners (including RTL-SDR Blog V3/V4). Keep Bias-Tee OFF unless powering an active LNA/antenna; DC-shorted antennas may damage the dongle.",color=Dim,fontSize=11.sp)
         }}
-        if(matches("FLIPPER ZERO external probe unknown protocols USB Bluetooth spectrum display scale peak sensitivity gain pulses RSSI recording"))item{Frame("FLIPPER ZERO",Modifier.testTag("flipper-settings")){
+        if(matches("FLIPPER ZERO external probe unknown protocols USB Bluetooth spectrum display scale peak sensitivity gain pulses RSSI recording background screen locked notify notification vibration"))item{Frame("FLIPPER ZERO",Modifier.testTag("flipper-settings")){
             Toggle("Keep connected RX running in background",look.backgroundRx,!running){update(look.copy(backgroundRx=it))}
             Toggle("Notify on background reception",look.backgroundNotice,look.backgroundRx){update(look.copy(backgroundNotice=it))}
             Toggle("Detection vibration",look.vibration,true){update(look.copy(vibration=it))}
-            Text("While connected over USB or Bluetooth, detections go to Signals even with the screen locked. Alerts follow your mute and new-signals-only settings.",color=Dim,fontSize=12.sp)
+            Text("While connected over USB or Bluetooth, detections go to Signals even with the screen locked. Alerts follow your mute and new-signals-only settings. Turned off, Flipper RX stops when you leave KAT Mobile.",color=Dim,fontSize=12.sp)
             Choice("USB activity scale",if(look.usbPlotCeiling>0) look.usbPlotCeiling.toString() else "Auto",listOf("Auto","100","300","1000"),true){update(look.copy(usbPlotCeiling=it.toIntOrNull() ?: 0))}
             Choice("Pulse spectrum range (relative dB)",(look.pulseRangeDb.takeIf{it in listOf(30,60,90)} ?: 60).toString(),listOf("30","60","90"),true){update(look.copy(pulseRangeDb=it.toInt()))}
             Text("USB scale sets the top of the activity graph in pulses per update. Spectrum range sets the depth below the strongest band. Both apply immediately and only change the display.",color=Dim,fontSize=12.sp)
@@ -1030,6 +1051,8 @@ internal fun captureChannel(c:Capture):String{
 
 @Composable private fun WhatsNew(close:()->Unit){
     AlertDialog(onDismissRequest=close,title={Text("What's new · ${BuildConfig.VERSION_NAME}")},text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)){
+        Text("1.42.3 · Flipper RX with the phone locked",color=Green,fontWeight=FontWeight.Bold)
+        Text("Start RX with a Flipper on USB or Bluetooth, then lock the phone or switch apps: receptions keep arriving in Signals. Over Bluetooth an ongoing notification shows it, with Stop RX. Settings, FLIPPER ZERO: Keep connected RX running in background (on by default), Notify on background reception and Detection vibration. By AcidCooKie.")
         Text("1.42.2 · PSA key search",color=Green,fontWeight=FontWeight.Bold)
         Text("An undecrypted PSA (Peugeot, Citroën) remote's key is searched in the background, as desktop KAT does: a 2016 Peugeot 208 and the other TEA-mode PSA remotes read with their serial, button and counter, and can be sent. Each new frame takes a few seconds; the switch is in Settings, SIGNAL / DETECTION.")
         Text("Sent as the remote sends",color=Cyan,fontWeight=FontWeight.Bold)

@@ -43,7 +43,8 @@ arising from use of this software.
   hopping, and OOK reception (the firmware's own preset). Official firmware, Momentum, RogueMaster,
   Unleashed and the others desktop KAT follows; close any app on the Flipper first. The command line
   is USB-only (the Flipper's Bluetooth link carries its app protocol, not the console); over
-  Bluetooth the companion app below does the same job. Not yet tried with a real Flipper on a phone.
+  Bluetooth the companion app below does the same job. AcidCooKie has received a remote this way
+  with a real Flipper on a Samsung phone (#10).
 - **Flipper Zero over Bluetooth** — with the **KAT Pocket Remote** companion running on the Flipper
   (`companion/`, builds for Unleashed 095 and Doctor 006 firmware). Remote 0.13 streams the CC1101's
   pulses, squelched on signal strength at the Flipper peak threshold (Settings), and KAT's decoders
@@ -56,7 +57,14 @@ arising from use of this software.
   reception and transmission have run in tests and in
   [FlipperZeroEmu](https://github.com/KaraZajac/FlipperZeroEmu), which runs the real Unleashed 095
   and Doctor 006 firmware and the Remote with an emulated CC1101 module (Dual RX either way round,
-  transmissions through either radio). They have not yet run on a real Flipper.
+  transmissions through either radio). Reception has also run on a real Flipper (a Princeton
+  remote, on AcidCooKie's Samsung phone, #10); transmission has not yet.
+- **Reception with the phone locked** — a Flipper's reception, over USB or Bluetooth, goes on with
+  the screen locked or another app open, and receptions keep arriving in Signals (Settings, FLIPPER
+  ZERO, **Keep connected RX running in background**, on by default; by AcidCooKie, #10). Over
+  Bluetooth it runs in a foreground service of its own, with an ongoing notification and **Stop RX**.
+  **Notify on background reception** and **Detection vibration** alert while the app is out of sight.
+  Turned off, Flipper reception stops when you leave the app (not for its own file pickers).
 - **KAT's core** — KAT 1.42.2's receive pipeline (burst detection, channel filtering, the AM and
   FM slicers), its protocol decoders and encoders and its embedded keys, built from KAT's Rust
   source and called over JNI. A signal is listed with its protocol, bit count, whether its

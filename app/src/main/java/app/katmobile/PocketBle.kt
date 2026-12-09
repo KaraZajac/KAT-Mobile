@@ -85,12 +85,18 @@ internal object PocketBle {
     private var startGate = CompletableDeferred<Unit>()
 
     fun beginReception(context: android.content.Context) {
-        if (!ready.value) return
-        if (ConnectedRx.appearance(context).backgroundRx) {
-            try { context.startForegroundService(android.content.Intent(context, ConnectedBleService::class.java)) }
-            catch (e: RuntimeException) { Hub.notice.value=e.message ?: "Background RX unavailable"; return }
-        }
-        startGate.complete(Unit)
+        if (ready.value && keepInBackground(context)) startGate.complete(Unit)
+    }
+
+    /**
+     * With "Keep connected RX running in background" on, reception runs under [ConnectedBleService] (a
+     * foreground service and a wake lock), so it goes on with the screen locked. False when that service
+     * cannot start; reception does not start either.
+     */
+    private fun keepInBackground(context: android.content.Context): Boolean {
+        if (!ConnectedRx.appearance(context).backgroundRx) return true
+        return try { context.startForegroundService(android.content.Intent(context, ConnectedBleService::class.java)); true }
+        catch (e: RuntimeException) { Hub.notice.value=e.message ?: "Background RX unavailable"; false }
     }
 
     private suspend fun awaitReception(checkLink: () -> Unit) {
@@ -891,7 +897,8 @@ internal object PocketBle {
 
             sendingLed = false
 
-            if (resumeRx && selected.value == device && !activity.isDestroyed) { start(activity,device); startGate.complete(Unit) }
+            // As Start RX resumes it: under the background service too, which the session's end stopped.
+            if (resumeRx && selected.value == device && !activity.isDestroyed) { start(activity,device); if (keepInBackground(activity)) startGate.complete(Unit) }
 
         }
 

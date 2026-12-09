@@ -2,6 +2,25 @@
 
 All notable changes to KAT Mobile are documented here.
 
+## [1.42.3] - 2026-12-09
+
+A Flipper's reception goes on with the phone locked, over USB or Bluetooth, by AcidCooKie (@viruskrew, #10). The receive core is still KAT 1.42.2's.
+
+### Added
+
+- **Keep connected RX running in background** (Settings, FLIPPER ZERO; on by default). Start RX with a Flipper on USB or Bluetooth, then lock the phone or switch apps: receptions keep arriving in Signals. Over Bluetooth, reception now runs in a foreground service of its own, with a wake lock and an ongoing notification whose **Stop RX** ends it. Before, Bluetooth reception had no service, so Android could stop it once the app was out of sight. Turned off, Flipper reception stops when you leave KAT Mobile.
+  - **Notify on background reception** (off by default) posts "Flipper received a signal" for a detection while the app is out of sight. **Detection vibration** is now in the same section. Both follow the mute and new-signals-only settings. The vibration is now a notification vibration, which Android allows for an app in the background and silences in silent mode.
+  - When Flipper reception stops while the app is in the background, a notification says so. Closing KAT Mobile from Recents stops Flipper reception.
+  - AcidCooKie tested it with a real Flipper on a Samsung phone, over USB OTG and over Bluetooth (Remote 0.13). Here it ran in emulation: KAT Mobile in an Android emulator, connected over the emulator's virtual Bluetooth to [FlipperZeroEmu](https://github.com/KaraZajac/FlipperZeroEmu) running KAT Pocket Remote 0.13 on Unleashed 095. With the phone locked for over two minutes, a Ford recording played to the emulated Flipper arrived in Signals and was notified, and the notification's Stop RX ended the session. With the setting off, locking the phone or pressing Home ended the session within two seconds, and **Open from phone** did not.
+
+### Changed from the pull request
+
+- The setting is on by default; the pull request had it off. USB Flipper reception already went on with the screen locked, and off would have stopped it for everyone who updates.
+- KAT Mobile's own screens (file pickers, permission and Bluetooth requests) no longer count as leaving the app. With the setting off, Import, Export or **Open from phone** stopped Flipper reception, and a Bluetooth Flipper had to be connected again. Locking the phone with one of them open still stops it, and pressing Home after one of the requests stops it as before.
+- After the bench LED lamp's press in Pocket mode, reception resumes under the background service, which the press's reconnect had stopped.
+- The background service's wake lock has a 24-hour timeout, as the USB service's does.
+- `BackgroundRxTest` checks that settings saved by an earlier version load with the setting on, and that turned off it stays off.
+
 ## [1.42.2] - 2026-12-08
 
 PSA (Peugeot, Citroën) as KAT 1.42.1 and 1.42.2 have it, and PSA's key search: a 2016 Peugeot 208 and the other TEA-mode PSA remotes now read and send from the phone. The receive core is KAT 1.42.2's, and the version follows it (there is no KAT Mobile 1.42.1).

@@ -66,7 +66,8 @@ class ConnectedBleService : Service() {
                 PocketBle.stop()
                 stopSelf()
             } else if (wake == null) {
-                wake = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "KAT:ConnectedBleRx").apply { acquire() }
+                // With a timeout, as RadioService's: Android lets go after a day whatever happens here.
+                wake = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "KAT:ConnectedBleRx").apply { acquire(24 * 60 * 60 * 1000L) }
             }
         } catch (e: RuntimeException) {
             Hub.notice.value = e.message ?: "Background Bluetooth reception could not start"
