@@ -15,8 +15,6 @@
 #include "remote_rx.h"
 #include "kat_pocket_remote_icons.h"
 
-#include "pocket_log.h"
-
 #define HZ 433920000
 // Measured against the original bench LED transmitter using the same HackRF.
 #define LED_TX_HZ 433800000
@@ -32,8 +30,6 @@ typedef struct {
 } Request;
 
 typedef struct {
-    PocketLog journal;
-    Storage* storage;
     RemoteRx cloud;
     Bt* bt;
     Profile* profile;
@@ -114,7 +110,7 @@ static uint16_t incoming(SerialServiceEvent event,void* ctx) {
             r->input_frame[r->input_size++]=byte;
             if(r->input_size<4) continue;
             uint8_t cmd=r->input_frame[3];
-            size_t needed=cmd=='j'?17:(cmd=='L'||cmd=='q'||cmd=='Y'||cmd=='Z')?104:(cmd=='F')?8:(cmd=='T'||cmd=='G')?6:(cmd=='V'||cmd=='A')?5:4;
+            size_t needed=(cmd=='L'||cmd=='q'||cmd=='Y'||cmd=='Z')?104:(cmd=='F')?8:(cmd=='T'||cmd=='G')?6:(cmd=='V'||cmd=='A')?5:4;
             if(r->input_size==needed) {
                 Request request={.cmd=cmd};
                 if(needed>4) memcpy(request.frame,r->input_frame+4,needed-4);
@@ -211,16 +207,6 @@ static void edge(bool high,uint32_t us,void* ctx) {
             r->train[49]=-(int32_t)MIN(us,30001u);
             if(led_pwm_frame(r->train)) {
                 for(unsigned i=0;i<50;i++) r->last_frame[i]=abs(r->train[i]);
-                if(r->journal.active && bench_lamp_frame(r->train)) {
-                    PocketLog* j=&r->journal;
-                    uint8_t next=(j->head+1)%8;
-                    if(next==j->tail) j->overflow=true;
-                    else {
-                        memcpy(j->frames[j->head],r->last_frame,100);
-                        j->times[j->head]=furi_get_tick();
-                        j->head=next;
-                    }
-                }
                 if(r->led_preview && r->collecting && !r->led_latched) {
                     memcpy(r->led_snapshot,r->last_frame,sizeof(r->led_snapshot));
                     r->led_end_ms=furi_get_tick();
@@ -491,110 +477,11 @@ static uint8_t tx_play(Remote* r,const uint8_t* p) {
     return ok?0:6;
 }
 
-// Pocket mode stores event metadata only. All SD work runs on the main loop.
-static void pocket_poll(Remote* r) {
-    PocketLog* j=&r->journal;
-    if(!j->active || j->failed) return;
-    uint32_t now=furi_get_tick(), known=atomic_load(&r->hits), unknown=atomic_load(&r->unknown_groups);
-    bool named=known!=j->known_hits;
-    bool activity=j->allow_unknown && unknown!=j->unknown_hits && subghz_devices_get_rssi(r->radio)>=r->squelch;
-    j->known_hits=known;
-    j->unknown_hits=unknown;
-    // Move each complete measured LED frame from the ISR queue to SD in reception order.
-    for(;;) {
-        uint16_t frame[50];
-        uint32_t when=0;
-        bool found=false;
-        FURI_CRITICAL_ENTER();
-        if(j->tail!=j->head) {
-            memcpy(frame,j->frames[j->tail],sizeof(frame));
-            when=j->times[j->tail];j->tail=(j->tail+1)%8;found=true;
-        }
-        if(j->overflow){j->incomplete=true;j->overflow=false;}
-        FURI_CRITICAL_EXIT();
-        if(!found) break;
-        if(j->pending && when-j->quiet_since>=220 && !pocket_flush(j))return;
-        if(!j->pending) {
-            j->event=(PocketEntry){.time=furi_hal_rtc_get_timestamp()+j->clock_offset,.hz=atomic_load(&r->rx_hz)};
-            j->pending=true;
-        }
-        j->named=true;j->quiet_since=when;
-        if(j->saved_frames>=65535)j->incomplete=true;
-        if(!j->incomplete){
-            if(!pocket_wave(j,j->count+1,j->saved_frames,frame,true)){j->failed=true;return;}
-            j->saved_frames++;
-        }
-    }
-    now=furi_get_tick();
-    if(j->pending && now-j->quiet_since>=220) pocket_flush(j);
-    if((named || activity) && !j->failed) {
-        if(!j->pending) {
-            j->event=(PocketEntry){.time=furi_hal_rtc_get_timestamp()+j->clock_offset,.hz=atomic_load(&r->rx_hz)};
-            j->named=false;
-            j->pending=true;
-        }
-        j->named |= named;
-        j->quiet_since=now;
-    }
-}
-static void pocket_command(Remote* r,const Request* req) {
-    PocketLog* j=&r->journal;
-    const uint8_t* data=(const uint8_t*)req->frame;
-    uint8_t out[110]={'K','P','1','j',0,1};
-    uint32_t arg,hz; memcpy(&arg,data+1,4); memcpy(&hz,data+5,4);
-    if(!pocket_open(j,r->storage)) {out[4]=7;goto done;}
-    if(data[0]=='A' && !j->active) {
-        if(atomic_load(&r->receiving) || atomic_load(&r->dual)) {out[4]=2;goto done;}
-        if(!subghz_devices_is_frequency_valid(r->radio,hz)){out[4]=3;goto done;}
-        if(j->failed){out[4]=7;goto done;}
-        r->requested_hz=hz;
-        atomic_store(&r->rx_hz,subghz_devices_set_frequency(r->radio,hz));
-        r->squelch=(int8_t)data[9];
-        j->allow_unknown=data[10]!=0;
-        r->stream_wanted=false;
-        r->preview_enabled=false;
-        j->clock_offset=arg-furi_hal_rtc_get_timestamp();
-        storage_common_mkdir(r->storage,POCKET_WAVES);
-        j->head=j->tail=0;j->overflow=false;
-        rx(r,true);
-        j->known_hits=atomic_load(&r->hits);
-        j->unknown_hits=atomic_load(&r->unknown_groups);
-        j->active=true;
-        view_port_update(r->view);
-    } else if(data[0]=='S' && j->active) {
-        pocket_poll(r); pocket_flush(j); rx(r,false); j->active=false; view_port_update(r->view);
-    } else if(data[0]=='C') {
-        if(j->active){out[4]=2;goto done;}
-        if(storage_dir_exists(r->storage,POCKET_WAVES) && !storage_simply_remove_recursive(r->storage,POCKET_WAVES)){out[4]=7;goto done;}
-        storage_file_free(j->file); j->file=NULL;
-        if(storage_common_remove(r->storage,POCKET_LOG_PATH)!=FSE_OK || !pocket_open(j,r->storage)){out[4]=7;goto done;}
-        j->failed=false;
-    } else if(data[0]=='W') {
-        if(!arg || hz!=j->generation || arg>j->count || !pocket_wave(j,arg,(uint32_t)data[11]|((uint32_t)data[12]<<8),out+10,false))out[4]=7;
-        ble_svc_serial_update_tx(r->profile->svc,out,sizeof(out));return;
-    } else if(data[0]=='R') {
-        if(!arg || hz!=j->generation || arg>j->count ||
-           !storage_file_open(j->file,POCKET_LOG_PATH,FSAM_READ,FSOM_OPEN_EXISTING) ||
-           !storage_file_seek(j->file,4+(arg-1)*sizeof(PocketEntry),true) ||
-           storage_file_read(j->file,out+20,sizeof(PocketEntry))!=sizeof(PocketEntry)){out[4]=7;goto done;}
-    }
-    out[6]=j->active;out[7]=j->failed;
-    memcpy(out+8,&j->generation,4);memcpy(out+12,&j->count,4);
-    out[16]=r->external;out[17]=j->allow_unknown;
-done:
-    if(j->file && storage_file_is_open(j->file)) storage_file_close(j->file);
-    ble_svc_serial_update_tx(r->profile->svc,out,sizeof(out));
-}
 static void handle(Remote* r,const Request* request) {
     uint8_t cmd=request->cmd;
     if(cmd=='H') atomic_store(&r->ready,true);
     if(!atomic_load(&r->ready)) return;
     r->last_poll=furi_get_tick();
-    if(cmd=='j') {pocket_command(r,request);return;}
-    if(r->journal.active) {
-        uint8_t busy[110]={'K','P','1',cmd,cmd=='H'?0:2};
-        ble_svc_serial_update_tx(r->profile->svc,busy,sizeof(busy));return;
-    }
     if(cmd=='G') {
         stream_reply(r,request);
         return;
@@ -777,7 +664,7 @@ static void draw(Canvas* c,void* ctx) {
             canvas_draw_str(c,3,62,"< Credits");
         } else {
             canvas_draw_icon(c,3,18,&I_cookie_small);
-            canvas_draw_str(c,24,27,"[ REMOTE v0.15 ]");
+            canvas_draw_str(c,24,27,"[ REMOTE v0.13 ]");
             canvas_draw_str(c,24,38,"Coded by CooKie");
             canvas_draw_str(c,3,49,"Thanks to Kara Zajac");
             canvas_draw_str(c,3,62,"Back");
@@ -794,7 +681,7 @@ static void draw(Canvas* c,void* ctx) {
         canvas_draw_str(c,3,62,"Back: Stop");
         return;
     }
-    const char* state=r->journal.failed?"Pocket RX: SD error":r->journal.active?"Pocket RX / SD active":atomic_load(&r->error)?"Bluetooth unavailable":
+    const char* state=atomic_load(&r->error)?"Bluetooth unavailable":
         !atomic_load(&r->enabled)?"Bluetooth off":
         atomic_load(&r->transmitting)?"Transmitting":
         atomic_load(&r->dual)?(r->stream_wanted?"Dual AM + FM: KAT":"Dual AM + FM"):
@@ -821,7 +708,6 @@ static void open_ble(Remote* r) {
 int32_t kat_pocket_remote_app(void* arg) {
     UNUSED(arg);
     Remote* r=calloc(1,sizeof(Remote));
-    r->storage=furi_record_open(RECORD_STORAGE);
     r->requests=furi_message_queue_alloc(4,sizeof(Request));
     r->keys=furi_message_queue_alloc(8,sizeof(InputKey));
     r->bt=furi_record_open(RECORD_BT);
@@ -866,7 +752,7 @@ int32_t kat_pocket_remote_app(void* arg) {
                     atomic_store(&r->links,k==InputKeyRight);
             }
             else if(k==InputKeyBack) break;
-            else if(k==InputKeyRight && !r->journal.active) {
+            else if(k==InputKeyRight) {
                 dual_stop(r);
                 rx(r,false);
                 r->stream_wanted=false;
@@ -904,7 +790,7 @@ int32_t kat_pocket_remote_app(void* arg) {
                 bt_settings_save(&settings);
                 atomic_store(&r->enabled,true);
                 open_ble(r);
-            } else if(k==InputKeyOk && !r->journal.active && atomic_load(&r->ready)) {
+            } else if(k==InputKeyOk && atomic_load(&r->ready)) {
                 dual_stop(r); rx(r,false);
                 r->stream_wanted=false;
                 atomic_store(&r->ready,false);
@@ -914,7 +800,6 @@ int32_t kat_pocket_remote_app(void* arg) {
         }
         if(r->profile && atomic_exchange(&r->input_consumed,false))
             ble_svc_serial_notify_buffer_is_empty(r->profile->svc);
-        pocket_poll(r);
         dual_sample(r);
         monitor_preview(r);
         stream_service(r);
@@ -928,7 +813,7 @@ int32_t kat_pocket_remote_app(void* arg) {
             } else handle(r,&request);
         }
         if(atomic_load(&r->ready) && furi_get_tick()-r->last_poll>5000) {
-            if(!r->journal.active){dual_stop(r); rx(r,false);} atomic_store(&r->ready,false); view_port_update(r->view);
+            dual_stop(r); rx(r,false); atomic_store(&r->ready,false); view_port_update(r->view);
             r->stream_wanted=false;
             tx_release(r);
         }
@@ -951,8 +836,6 @@ int32_t kat_pocket_remote_app(void* arg) {
     furi_record_close(RECORD_BT);
     furi_message_queue_free(r->keys);
     furi_message_queue_free(r->requests);
-    if(r->journal.file){pocket_flush(&r->journal);storage_file_free(r->journal.file);}
-    furi_record_close(RECORD_STORAGE);
     free(r);
     return 0;
 }
