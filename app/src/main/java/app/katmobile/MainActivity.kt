@@ -125,8 +125,14 @@ class MainActivity:ComponentActivity(){
             // Desktop KAT's transmitter: a HackRF, else a Flipper Zero.
             val device=HackRfUsb.devices(manager).firstOrNull()?:SdrDevices.devices(manager).firstOrNull(SdrDevices::isFlipper)
             if(device==null){
+                // Without a USB radio, a Flipper on Bluetooth sends it (KAT Pocket Remote 0.13+).
+                if(PocketBle.canTransmit){PocketBle.transmit(request);return}
                 val hasRtl=SdrDevices.devices(manager).any(SdrDevices::isRtlSdr)
-                Hub.notice.value=if(hasRtl)"RTL-SDR is receive-only. Connect a HackRF or a Flipper Zero to transmit." else "No HackRF or Flipper Zero to transmit with. Connect one with a USB OTG cable and, if needed, a powered hub."
+                Hub.notice.value=when{
+                    hasRtl->"RTL-SDR is receive-only. Connect a HackRF or a Flipper Zero to transmit."
+                    PocketBle.active.value->"This KAT Pocket Remote cannot transmit. Install Remote 0.13 on the Flipper, or connect a HackRF or the Flipper with a USB cable."
+                    else->"No HackRF or Flipper Zero to transmit with. Connect one with a USB OTG cable and, if needed, a powered hub."
+                }
                 return
             }
             Hub.pendingTx.set(request)
@@ -434,13 +440,17 @@ class MainActivity:ComponentActivity(){
                 PocketBle.sendLed(context as ComponentActivity,c.copy(pulses=pulses))
                 return@launch
             }
-            if (PocketBle.selected.value != null) {
-                require(action == "replay" && c.protocol == "Princeton" &&
+            // The bench LED lamp's button keeps its own Bluetooth path (the Remote's 'L' command).
+            // Everything else goes the usual way (startTransmit): a HackRF, a USB Flipper, else a
+            // Flipper on Bluetooth with Remote 0.13. This used to refuse every other transmission
+            // once a Bluetooth Flipper had been chosen, HackRF included, until the app restarted:
+            // the choice outlives the connection.
+            if (PocketBle.selected.value != null && action == "replay" && c.protocol == "Princeton" &&
                     kotlin.math.abs(c.frequency - 433920000L) < 1000L &&
                     ((c.serial == "0007315" && c.button == "0xF3") ||
                         (c.serial == "0073150" && c.button == "0x03" &&
                             c.recognition == "Pocket Remote · 24-bit LED frame · measured pulses")) &&
-                    c.source == "Pocket BLE live") { "Pocket Bluetooth supports the paired Princeton LED test button." }
+                    c.source == "Pocket BLE live") {
                 PocketBle.sendLed(context as ComponentActivity,c)
                 return@launch
             }
@@ -568,7 +578,7 @@ class MainActivity:ComponentActivity(){
                         "${s.sampleRate/1_000_000} MS/s   LNA ${s.lna}   VGA ${s.vga}   AMP ${if(s.amp)"ON"else"OFF"}"
                     }
                     Frame(radioTitle){Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.Bottom){Text(frequency(if(status.running)status.frequency else s.frequency)+" ▾",Modifier.clickable(enabled=canTune){pickFrequency=true},fontSize=26.sp,fontFamily=MeterFont,fontWeight=FontWeight.Bold);Text(s.modulation,color=Cyan)}
-                    Text(if(pocketActive && pocketTuning)"KAT Pocket Remote · AM" else if(pocketActive)"Pocket Bluetooth · Princeton LED · 433.920 MHz" else if(status.running)status.device+"   ·   "+size(status.bytesPerSecond)+"/s" else radioSummary,color=Dim,fontFamily=MeterFont,fontSize=11.sp)
+                    Text(if(pocketActive && pocketTuning)"KAT Pocket Remote · AM" else if(pocketActive)"KAT Pocket Remote · Bluetooth" else if(status.running)status.device+"   ·   "+size(status.bytesPerSecond)+"/s" else radioSummary,color=Dim,fontFamily=MeterFont,fontSize=11.sp)
                     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
                         Button(onClick={if(status.running)stopReceiver() else start()},enabled=!offline&&!status.transmitting){Icon(if(status.running)Icons.Outlined.Stop else Icons.Outlined.PlayArrow,null);Text(if(pocketActive||status.running)"Stop RX"else"Start RX")}
                         OutlinedButton(onClick={RadioService.action(context,"RECORD")},enabled=status.running&&status.radioKind!=RadioKind.FLIPPER){Icon(if(status.recording.isNotBlank())Icons.Outlined.StopCircle else Icons.Outlined.FiberManualRecord,null);Text(if(status.iqArmed)"Disarm Auto IQ" else if(status.recording.isNotBlank())"Stop IQ" else if(s.iqAuto)"Arm Auto IQ" else "Record IQ")}
@@ -634,6 +644,13 @@ class MainActivity:ComponentActivity(){
                     if(connected && bluetooth){
                         val signal by PocketBle.linkDbm.collectAsStateWithLifecycle()
                         signal?.let { Text("Bluetooth link   $it dBm  ·  "+when{it >= -60 -> "Strong";it >= -78 -> "Moderate";else -> "Weak"},color=Cyan,fontFamily=MeterFont,fontSize=12.sp) }
+                        val streams by PocketBle.streamCapable.collectAsStateWithLifecycle()
+                        val sends by PocketBle.txCapable.collectAsStateWithLifecycle()
+                        when(streams){
+                            true -> Text("Every protocol KAT reads, AM and FM"+(if(sends) ", and transmits" else "")+" · squelch ${s.flipperPeakDbm} dBm (Settings)",color=Dim,fontSize=12.sp)
+                            false -> Text("This KAT Pocket Remote reads only 24-bit LED remotes. Install Remote 0.13 on the Flipper to read car keys and every other remote.",color=MaterialTheme.colorScheme.error,fontSize=12.sp)
+                            null -> {}
+                        }
                     }
                     val probedDevice by Hub.verifiedFlipperUsb.collectAsStateWithLifecycle()
                     val moduleFound by Hub.usbModuleFound.collectAsStateWithLifecycle()
@@ -988,7 +1005,7 @@ internal fun captureChannel(c:Capture):String{
             Text("In Signals, import a signal or IQ file, name a decoded command and open its reception history to inspect or export one reception.",color=Dim,fontSize=13.sp)
         }}
         item{Frame("FLIPPER DUAL RX"){
-            Text("Use the internal CC1101 and an external module together over Bluetooth. KAT Pocket Remote 0.11 listens on one frequency with AM/OOK on one radio and FM/2-FSK on the other.")
+            Text("Use the internal CC1101 and an external module together over Bluetooth. KAT Pocket Remote 0.13 listens on one frequency with AM/OOK on one radio and FM/2-FSK on the other, and KAT's decoders read both.")
             Text("Tap a trace to inspect both levels. Select Princeton frame to see where a measured LED frame falls on the Flipper timeline. Named Dual events stay on this phone and can be reopened from the Flipper tab.",color=Dim,fontSize=13.sp)
         }}
         item{Surface(color=androidx.compose.ui.graphics.lerp(Panel,Cyan,.08f),shape=RoundedCornerShape(8.dp),modifier=Modifier.fillMaxWidth().testTag("kara-thanks")){

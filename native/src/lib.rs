@@ -26,6 +26,7 @@ pub use radio::dsp::IqFormat;
 pub mod rtlsdr;
 pub mod mobile_rtlsdr;
 pub mod mobile_flipper;
+pub mod mobile_ble;
 pub mod interop_fob;
 fn plural(n:usize)->&'static str{if n==1{""}else{"s"}}
 fn has_extension(path:&std::path::Path,extension:&str)->bool{

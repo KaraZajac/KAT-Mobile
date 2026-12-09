@@ -38,6 +38,28 @@ pub struct FlipperBurst {
     pub end_us: u64,
 }
 
+impl FlipperBurst {
+    /// A burst the stream cut out (`RxStream`'s capture), as the app gets it.
+    pub(crate) fn of(c: Capture) -> Self {
+        Self {
+            pulses: c
+                .raw_pairs
+                .iter()
+                .map(|p| {
+                    let d = p.duration_us.min(i32::MAX as u32) as i32;
+                    if p.level {
+                        d
+                    } else {
+                        -d
+                    }
+                })
+                .collect(),
+            start_us: c.on_air.map_or(0, |t| t.start_us),
+            end_us: c.on_air.map_or(0, |t| t.end_us),
+        }
+    }
+}
+
 /// What one [FlipperSession::pump] (or stop) gives the app.
 #[derive(Debug, Default, Serialize)]
 pub struct PumpOutput {
@@ -223,25 +245,7 @@ impl FlipperSession {
 
     fn output(&mut self, error: Option<String>) -> PumpOutput {
         let captures = std::mem::take(&mut *self.bursts.lock().unwrap_or_else(|e| e.into_inner()));
-        let bursts = captures
-            .into_iter()
-            .map(|c| FlipperBurst {
-                pulses: c
-                    .raw_pairs
-                    .iter()
-                    .map(|p| {
-                        let d = p.duration_us.min(i32::MAX as u32) as i32;
-                        if p.level {
-                            d
-                        } else {
-                            -d
-                        }
-                    })
-                    .collect(),
-                start_us: c.on_air.map_or(0, |t| t.start_us),
-                end_us: c.on_air.map_or(0, |t| t.end_us),
-            })
-            .collect();
+        let bursts = captures.into_iter().map(FlipperBurst::of).collect();
         let pulse_count = self.rx.as_mut().map_or(0, |r| std::mem::take(&mut r.pending_pulse_count));
         PumpOutput { bursts, pulse_count, error, closed: self.console.broken }
     }
@@ -344,11 +348,11 @@ fn session(handle: jlong) -> Option<Shared> {
 }
 
 /// Run `f`; a panic becomes an error, never an unwind across JNI.
-fn guarded<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+pub(crate) fn guarded<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|_| Err("the KAT core failed".to_string()))
 }
 
-fn jstr(env: &mut JNIEnv, text: &str) -> jstring {
+pub(crate) fn jstr(env: &mut JNIEnv, text: &str) -> jstring {
     env.new_string(text).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
 }
 

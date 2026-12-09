@@ -2,6 +2,32 @@
 
 All notable changes to KAT Mobile are documented here.
 
+## [Unreleased]
+
+Every remote KAT reads now arrives over Bluetooth, car keys included, and everything KAT sends can go out over Bluetooth. This needs KAT Pocket Remote 0.13 on the Flipper.
+
+### Added
+
+- **Transmit through a Flipper on Bluetooth.** Without a HackRF or a USB Flipper, Replay, the car buttons and Send next code go out through KAT Pocket Remote 0.13. Before, it could send only the bench LED remote.
+  - KAT's core builds the transmission as it does for a USB Flipper and packs it for the Remote (`native/src/mobile_ble.rs`). The phone uploads it in chunks and the Remote plays it with the preset a `.sub` would name: AM650, FM238, FM476, or a register image for any other FSK deviation.
+  - The Remote checks the firmware's region rules, pauses reception and resumes it afterwards, in Dual RX too.
+  - A rolling code's capture keeps the frame sent, as with the other radios.
+  - Every remote type KAT can create plays back exactly as packed and still reads as the same remote (`native/tests/ble_stream.rs`). The Remote's own transmit code passes host tests (`companion/tests/kat_stream_test.c`).
+
+### Fixed
+
+- **Nothing but LED remotes ever arrived over Bluetooth.** KAT Pocket Remote passed on only 24-bit Princeton-style frames, and in Dual RX the FM receiver only measured signal strength. A car key, a gate remote or any 2-FSK remote never reached KAT's decoders. Remote 0.13 streams each receiver's pulses, squelched on its signal strength at the **Flipper peak threshold** (Settings), into the same stream decoders a USB Flipper uses. Dual RX now demodulates both radios, so an AM/OOK remote reads from the AM receiver and a 2-FSK one from the FM receiver.
+  - Long gaps are kept in 32 µs steps, so the remotes read by a 50–70 ms gap (CAME Atomo, CAME TWEE, Security+) still decode.
+  - Every remote type KAT can create reads through the Bluetooth stream as it reads from its own pulses (`native/tests/ble_stream.rs`, 88 types, AM and FM).
+- **The Flipper tab says when the connected Remote is older than 0.13** and reads only LED remotes.
+- **A Bluetooth write refused while Android finished a link-strength read ended the session.** It is retried for up to half a second.
+- **After a Bluetooth Flipper had been connected, nothing could be transmitted, not even with a HackRF or a USB Flipper**, until the app restarted ("Pocket Bluetooth supports the paired Princeton LED test button"). The chosen Bluetooth Flipper is kept after disconnecting, and every transmission was routed to it. Transmissions now go to a HackRF first, then a USB Flipper, then a Flipper on Bluetooth, and that includes signals received over Bluetooth.
+
+### Companion
+
+- **KAT Pocket Remote 0.13** for Unleashed 095 and Doctor 006, with sources and checksums in `companion/`. New commands: `T` and `G` (the pulse stream) and `Y` and `Z` (upload and play a transmission). `kat_stream.h` holds both; `companion/tests/kat_stream_test.c` checks it on a computer. With an older KAT Mobile it behaves as 0.12.
+- Checked in host tests, by decoding its replies in KAT's core, and by the SDK's API check for both firmwares. Both builds also ran in [FlipperZeroEmu](https://github.com/KaraZajac/FlipperZeroEmu) on the real Unleashed 095 and Doctor 006 firmware, with an emulated CC1101 module: reception decoded as desktop KAT reads the same recordings, in Dual RX either way round, and transmissions through either radio matched what KAT built. Not yet run on a real Flipper.
+
 ## [1.41.0] - 2026-12-07
 
 Released together with KAT 1.41.0, whose receive core it carries: KAT Mobile reads every protocol desktop KAT reads. It also brings HackRF capture, Auto IQ and signal analysis, and a departure check for Long Range Remote RX, by AcidCooKie (#8, #9). Versions 1.40.3 and 1.40.4 were not released on their own; their changes are here.

@@ -39,10 +39,23 @@ arising from use of this software.
   RAW `.sub` on its SD card and plays it (`subghz tx_from_file`: OOK, or 2-FSK at the protocol's
   deviation; the firmware's region lock applies). No IQ, so no spectrum, signal level, recording or
   hopping, and OOK reception (the firmware's own preset). Official firmware, Momentum, RogueMaster,
-  Unleashed and the others desktop KAT follows; close any app on the Flipper first. Over USB only, as
-  desktop KAT: the Flipper's Bluetooth link carries its app protocol, not the command line. Not yet
-  tried with a real Flipper on a phone.
-- **KAT's core** — KAT 1.34.4's receive pipeline (burst detection, channel filtering, the AM and
+  Unleashed and the others desktop KAT follows; close any app on the Flipper first. The command line
+  is USB-only (the Flipper's Bluetooth link carries its app protocol, not the console); over
+  Bluetooth the companion app below does the same job. Not yet tried with a real Flipper on a phone.
+- **Flipper Zero over Bluetooth** — with the **KAT Pocket Remote** companion running on the Flipper
+  (`companion/`, builds for Unleashed 095 and Doctor 006 firmware). Remote 0.13 streams the CC1101's
+  pulses, squelched on signal strength at the Flipper peak threshold (Settings), and KAT's decoders
+  read them as they do a USB Flipper's: every protocol KAT reads, car keys included. With an
+  external CC1101, **Dual RX** listens with both radios on one frequency, one in AM/OOK and one in
+  2-FSK, and decodes both, with live signal levels for each. Without a HackRF or a USB Flipper, the
+  Remote also **transmits**: Replay, the car buttons and Send next code, with the preset a USB
+  Flipper's `.sub` would use; reception pauses and resumes. A Remote older than 0.13 receives only
+  24-bit LED frames and sends only the bench LED remote, and the Flipper tab says so. Bluetooth
+  reception and transmission have run in tests and in
+  [FlipperZeroEmu](https://github.com/KaraZajac/FlipperZeroEmu), which runs the real Unleashed 095
+  and Doctor 006 firmware and the Remote with an emulated CC1101 module (Dual RX either way round,
+  transmissions through either radio). They have not yet run on a real Flipper.
+- **KAT's core** — KAT 1.41.0's receive pipeline (burst detection, channel filtering, the AM and
   FM slicers), its protocol decoders and encoders and its embedded keys, built from KAT's Rust
   source and called over JNI. A signal is listed with its protocol, bit count, whether its
   checksum holds, and its serial, button and counter, as KAT lists them; frames that fail their
@@ -140,11 +153,13 @@ device). Test a transmission on air with a receiver you own (KAT with an RTL-SDR
   USB (`HackRfUsb.kt`, and `Transmit.kt` for desktop KAT's transmit sequence), RTL-SDR over USB
   (`RtlSdrUsb.kt`), the Flipper Zero's console over USB CDC (`FlipperUsb.kt`), the radio service,
   storage, import and export, and the tests.
-- `native/src/` — KAT 1.34.4's code: its receive pipeline, decoders, encoders and transmit waveform
-  (`radio/tx.rs`). 223 files are KAT's unchanged; the other four leave out what the app does not
-  have (key recovery, the user's key files, the vulnerability database). `lib.rs`, `mobile_rx.rs`,
-  `mobile_tx.rs` and `mobile_rtlsdr.rs` are the JNI layer (`mobile_tx.rs` does what desktop KAT's
-  app does around its encoders), `rtlsdr/` is the embedded MPL-2.0 RTL2832U + R820T/R820T2/R828D
+- `native/src/` — KAT 1.41.0's code: its receive pipeline, decoders, encoders and transmit waveform
+  (`radio/tx.rs`). Four files leave out what the app does not have (key recovery, the user's key
+  files, the vulnerability database), a few carry small edits for the app, and the recordings
+  named in comments and tests keep their older paths. `lib.rs`, `mobile_rx.rs`,
+  `mobile_tx.rs`, `mobile_rtlsdr.rs`, `mobile_flipper.rs` and `mobile_ble.rs` are the JNI layer
+  (`mobile_tx.rs` does what desktop KAT's app does around its encoders; `mobile_ble.rs` reads the
+  KAT Pocket Remote's pulse stream and packs its transmissions), `rtlsdr/` is the embedded MPL-2.0 RTL2832U + R820T/R820T2/R828D
   control driver adapted from desktop KAT's `rtl-sdr-rs`, and `interop_fob.rs` is KAT's `.fob`
   reader.
 - `tools/sync-kat-core.sh` brings a KAT release into `native/src`: `tools/sync-kat-core.sh ../KAT

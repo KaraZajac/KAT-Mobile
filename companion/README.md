@@ -1,6 +1,8 @@
-# KAT Pocket Remote 0.12 for Flipper Zero
+# KAT Pocket Remote 0.13 for Flipper Zero
 
 Use the companion when connecting KAT Mobile to a Flipper over Bluetooth. USB OTG reception uses the firmware console directly.
+
+**0.13 streams every receiver's pulses to KAT's decoders, so car keys, gates and every other remote KAT reads arrive over Bluetooth. It also transmits anything KAT builds: Replay, the car buttons and Send next code.** Earlier versions sent only 24-bit LED-style frames and signal levels, so a car key never showed up, and could transmit only the bench LED remote. KAT Mobile tells you on the Flipper tab when the connected Remote is an older one.
 
 | Installed Flipper firmware | Companion file | F7 SDK API | Matching source |
 | --- | --- | --- | --- |
@@ -9,9 +11,27 @@ Use the companion when connecting KAT Mobile to a Flipper over Bluetooth. USB OT
 
 Both files have the same installed name. Pick the row for the firmware already running on your Flipper. Copy that one file to the SD card under **apps/Sub-GHz/**. Open **Apps → Sub-GHz → KAT Pocket Remote**, enable Bluetooth, then open **Flipper → Bluetooth → Find Flipper** in KAT Mobile. For a cable session, exit the companion before starting USB RX.
 
-For simultaneous monitoring, connect an external CC1101 before opening Remote. Connect over Bluetooth, choose which receiver uses AM/OOK or FM/2-FSK, then start RX. Both radios listen on the selected frequency. The paired traces and two-row history show peak RSSI for each interval. A peak on both radios does not identify the modulation. The AM receiver also delivers measured Princeton-style LED pulse frames. KAT Mobile checks their timing while both level plots continue. Swap radios restarts both receivers on the same frequency and begins a fresh trace. Save an event before switching to keep it for comparison.
+For simultaneous monitoring, connect an external CC1101 before opening Remote. Connect over Bluetooth, choose which receiver uses AM/OOK or FM/2-FSK, then start RX. Both radios listen on the selected frequency, and KAT's decoders read both: an AM/OOK remote is read from the AM receiver and a 2-FSK remote from the FM receiver. The paired traces and two-row history show peak RSSI for each interval. Swap radios restarts both receivers on the same frequency and begins a fresh trace. Save an event before switching to keep it for comparison.
 
-Earlier builds were used in Princeton LED bench tests. Some companion paths are specific to the bench remote. Support for arbitrary transmitters or other firmware versions has not been verified.
+### How the stream works
+
+The Remote squelches on each radio's signal strength. While the RSSI is at or above KAT Mobile's **Flipper peak threshold** (Settings, −65 dBm by default), it sends that radio's pulses, starting 512 pulses before the signal so the preamble is kept. After 80 ms below the threshold it sends a break, and KAT Mobile reports the frames its decoders hold. Lower the threshold to hear weaker remotes. If it is too close to the noise floor, the squelch stays open and noise fills the Bluetooth link.
+
+KAT Mobile asks for the stream (`T`) before it starts reception and drains it (`G`) between signal-level polls. Each reply carries up to 115 pulses. A pulse is a 16-bit word: bit 15 is the level, and bits 0–13 are the duration in µs, or in 32 µs steps when bit 14 is set (for gaps up to 524 ms). The word 0 is a break. KAT Mobile's side is `native/src/mobile_ble.rs`, the Remote's is `kat_stream.h`, and `tests/kat_stream_test.c` checks it on a computer. An older KAT Mobile never asks for the stream, and gets the 0.12 behaviour.
+
+### Transmitting
+
+When no HackRF or USB Flipper is attached, KAT Mobile sends a transmission through the Remote. KAT's core builds it, as it does for those radios. The phone uploads it in 100-byte chunks (`Y`, up to 47 pulses each, 8192 pulses at most) and then asks the Remote to play it (`Z`).
+
+The play request carries the frequency and the preset a USB Flipper's `.sub` would name: AM650 for OOK, FM238 or FM476 for 2-FSK, or a CC1101 register image for any other deviation. The Remote checks the radio and the firmware's region rules, pauses reception, transmits, and resumes reception in the same mode. In Dual RX the external CC1101 transmits.
+
+A long remote takes a few seconds to upload: CAME TWEE, at 3912 pulses, is about 85 chunks. The bench LED lamp's button keeps its own path (`L`).
+
+### Status
+
+Earlier builds were used in Princeton LED bench tests. 0.13 has been checked on a computer. Its stream and transmit code runs in host tests, its replies decode in KAT's core, KAT's transmissions play back exactly as packed, and both builds pass the SDK's API check.
+
+Both builds have also run in [FlipperZeroEmu](https://github.com/KaraZajac/FlipperZeroEmu), on the real Unleashed 095 and Doctor 006 firmware, with an emulated CC1101 module on the header. A script stood in for the phone, speaking this protocol over the emulated Bluetooth, and KAT Mobile's own code decoded and packed. Recordings played to the emulated radios decoded as desktop KAT reads them, from one radio and in Dual RX either way round. Transmissions through either radio matched what KAT built, to 16 µs. It has not yet run on a real Flipper.
 
 ## Long Range Remote RX
 
