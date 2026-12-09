@@ -118,6 +118,14 @@ public final class BleLink implements RpcPipe.Transport {
     public void configurePreview(int threshold, boolean pairedLed)throws Exception {
         synchronized(commandLock) { exchangeRemoteCommand(pairedLed?'A':'V',new byte[]{(byte)threshold}); }
     }
+    public byte[] pocketJournal(char action,int index,int frequency,int threshold,boolean unknown)throws Exception {
+        return pocketJournal(action,index,frequency,threshold,unknown,0);
+    }
+    public byte[] pocketJournal(char action,int index,int frequency,int threshold,boolean unknown,int frame)throws Exception {
+        byte[] data=ByteBuffer.allocate(13).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            .put((byte)action).putInt(index).putInt(frequency).put((byte)threshold).put((byte)(unknown?1:0)).putShort((short)frame).array();
+        synchronized(commandLock) { return exchangeRemoteCommand('j',data); }
+    }
     public byte[] remoteTune(long hz)throws Exception {
         synchronized(commandLock) { return exchangeRemoteCommand('F',Wire.le(hz)); }
     }

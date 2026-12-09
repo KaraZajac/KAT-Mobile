@@ -1,6 +1,10 @@
-# KAT Pocket Remote 0.13 for Flipper Zero
+# KAT Pocket Remote 0.15 for Flipper Zero
 
 Use the companion when connecting KAT Mobile to a Flipper over Bluetooth. USB OTG reception uses the firmware console directly.
+
+**Pocket RX (0.14).** In Flipper → Bluetooth, start Pocket RX with a paired Flipper. Settings → Flipper Zero → Show unknown protocols controls the filter on the next start. With this off the local journal keeps Princeton timing matches. With it on, it also records unidentified pulse activity above the configured threshold. The SD journal holds the start time, tuned frequency and event type. From 0.15 a matching bench LED event also keeps the measured Princeton LED frames from that press (50 HIGH/LOW intervals per complete frame). Open its row to view pulse timings or export SUB, FOB or JSON. Older entries remain metadata-only. A frame queue overflow leaves the event without an exportable waveform. Open SD history to review events after reconnecting. The phone imports each device, journal and sequence number once. Stop RX before clearing the Pocket history. The regular Signals library and Long RX history are separate.
+
+Closing the Android activity or leaving Bluetooth range leaves reception active while the companion is running. Exiting the companion or restarting the Flipper stops reception. The phone provides separate controls for signal notifications, vibration and the unread summary. Force-stopping the Android app suspends phone alerts until the next launch.
 
 **0.13 streams every receiver's pulses to KAT's decoders, so car keys, gates and every other remote KAT reads arrive over Bluetooth. It also transmits anything KAT builds: Replay, the car buttons and Send next code.** Earlier versions sent only 24-bit LED-style frames and signal levels, so a car key never showed up, and could transmit only the bench LED remote. KAT Mobile tells you on the Flipper tab when the connected Remote is an older one.
 

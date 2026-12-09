@@ -33,6 +33,7 @@
   </activity>
   <!-- USB permission is the runtime prerequisite; no unrelated Bluetooth/Wi-Fi permission.
        https://developer.android.com/develop/background-work/services/fgs/service-types#connected-device -->
+  <service android:name=".PocketMonitor" android:exported="false" android:foregroundServiceType="connectedDevice"/>
   <service android:name=".RadioService" android:exported="false" android:foregroundServiceType="connectedDevice" tools:ignore="ForegroundServicePermission"/>
  </application>
 </manifest>

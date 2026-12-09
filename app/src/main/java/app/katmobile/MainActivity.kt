@@ -98,6 +98,7 @@ class MainActivity:ComponentActivity(){
         setContent{InstrumentTheme{val opening by Hub.loading.collectAsStateWithLifecycle();if(opening)Opening() else App(::startRadio,::startDevice,deviceChoices,{deviceChoices.value=emptyList()},::startTransmit,::startProbe,::choosePocket,incomingZip,{incomingZip=null})}}
         if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED)notifications.launch(android.Manifest.permission.POST_NOTIFICATIONS)
     }
+    override fun onStart(){super.onStart();PocketMonitor.resume(this)}
     private fun startRadio(){
         if(PocketBle.active.value) return
         try{
@@ -174,6 +175,8 @@ class MainActivity:ComponentActivity(){
     incomingZip:android.net.Uri?, dismissZip:()->Unit
 ){
     val pocketActive by PocketBle.active.collectAsStateWithLifecycle()
+    val journalActive by PocketMonitor.monitoring.collectAsStateWithLifecycle()
+    val journalLinked by PocketMonitor.attached.collectAsStateWithLifecycle()
     val pocketChoice by PocketBle.selected.collectAsStateWithLifecycle()
     val s by Hub.settings.collectAsStateWithLifecycle();val status by Hub.status.collectAsStateWithLifecycle()
     val captures by Hub.captures.collectAsStateWithLifecycle();val notice by Hub.notice.collectAsStateWithLifecycle()
@@ -384,10 +387,17 @@ class MainActivity:ComponentActivity(){
     var exportWhat by rememberSaveable{mutableStateOf<String?>(null)}
     var importBusy by remember{mutableStateOf(false)}
     var sessionImport by remember{mutableStateOf<Saved?>(null)}
-    fun captureBytes(c:Capture,format:String)=when(format){"sub"->StateFormat.rawSub(c);"fob"->StateFormat.fob(c);else->StateFormat.captureJson(c,s.includeRaw)}.toByteArray()
+    fun captureBytes(c:Capture,format:String)=when(format){"sub"->StateFormat.rawSub(c);"fob"->StateFormat.fob(c);else->StateFormat.captureJson(c,s.includeRaw || c.source=="Pocket RX")}.toByteArray()
     fun exportAgain(what:String):ByteArray?{
         if(what=="session")return StateFormat.gson.toJson(Saved(s,captures.filter { it.edgePreview==null })).toByteArray()
         val id=what.substringAfter(':')
+        if(id.startsWith("pocket-rx-")){
+            val parts=id.removePrefix("pocket-rx-").split(':')
+            val ledger=parts.getOrNull(0)?.toIntOrNull()?:return null
+            val seq=parts.getOrNull(1)?.toIntOrNull()?:return null
+            val device=PocketMonitor.prefs(context).getString("device","").orEmpty()
+            return PocketStore(context).use{it.find(device,ledger,seq)}?.let{captureBytes(it.capture(),what.substringBefore(':'))}
+        }
         val c=captures.firstOrNull{it.id==id}?:latestReception?.takeIf{it.id==id}?:return null
         return runCatching{captureBytes(c,what.substringBefore(':'))}.getOrNull()
     }
@@ -509,7 +519,7 @@ class MainActivity:ComponentActivity(){
         try{Hub.restore(sessionImport!!);Hub.notice.value="Import complete"}catch(e:Exception){Hub.notice.value=e.message?:"The session was not imported"};sessionImport=null}){Text("Import")}},dismissButton={TextButton(onClick={sessionImport=null}){Text("Cancel")}})
     if(selected!=null){val c=captures.firstOrNull{it.id==selected?.id}?:selected!!;AlertDialog(onDismissRequest={selected=null},title={Text("Signal details",fontFamily=MeterFont)},text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)){
         Text("${captureChannel(c)} · ${c.modulation}\n${c.protocol} · ${captureSource(c)}",color=Cyan)
-        SignalHistory(c)
+        if(c.source!="Pocket RX") SignalHistory(c)
         Text("Received: ${dateTime(c.time)}",color=Dim,fontSize=12.sp)
         if(c.pairedLampPreview()!=null){
             val ready=pocketChoice!=null && PocketBle.standalone && (btReady || (pocketActive && status.running))
@@ -521,8 +531,13 @@ class MainActivity:ComponentActivity(){
         if(c.offsetHz?.isFinite()==true)Text("Receiver tuned to ${frequency(c.frequency)}",color=Dim,fontSize=12.sp)
         if(c.serial.isNotBlank())Text("Serial: ${c.serial}\nButton: ${c.button}\nCounter: ${c.counter}",fontFamily=MeterFont,fontSize=12.sp)
         if(c.source!="Pocket Bluetooth" && c.rfPeak==null && c.edgePreview==null){
-        TransmitControls(c,!status.transmitting&&!offline,status.running&&status.radioKind==RadioKind.RTLSDR,::send)
-        PulsePlot(c,Modifier.fillMaxWidth().height(110.dp))
+        if(c.source!="Pocket RX") TransmitControls(c,!status.transmitting&&!offline,status.running&&status.radioKind==RadioKind.RTLSDR,::send)
+        if(c.pulses.isNotEmpty()) PulsePlot(c,Modifier.fillMaxWidth().height(110.dp))
+        if(c.source=="Pocket RX" && c.pulses.isNotEmpty()){
+            var expanded by remember(c.id){mutableStateOf(false)}
+            TextButton(onClick={expanded=!expanded}){Text(if(expanded)"Hide pulse timings" else "Show all pulse timings")}
+            if(expanded)Text(c.pulses.mapIndexed{i,p->"${i+1}   ${if(p.level)"HIGH" else "LOW"}   ${p.duration_us} µs"}.joinToString("\n"),fontFamily=MeterFont,fontSize=12.sp)
+        }
         val groups=c.pulses.groupingBy{(it.duration_us/25)*25}.eachCount().entries.sortedByDescending{it.value}.take(8)
         Text("PULSE DURATION",color=Dim,fontSize=11.sp)
         Text(groups.joinToString("\n"){"${it.key} µs  × ${it.value}"},fontFamily=MeterFont,fontSize=12.sp)
@@ -533,7 +548,8 @@ class MainActivity:ComponentActivity(){
     Scaffold(containerColor=Bg,bottomBar={NavigationBar(containerColor=Bg){
         val tabs=listOf(0 to ("HackRF" to Icons.Outlined.GraphicEq),5 to ("Flipper" to Icons.Outlined.Sensors),6 to ("Long RX" to Icons.Outlined.CloudQueue),1 to ("Signals" to Icons.Outlined.ListAlt),2 to ("Archive" to Icons.Outlined.FolderOpen),3 to ("Settings" to Icons.Outlined.Tune),4 to ("About" to Icons.Outlined.AutoAwesome))
         tabs.forEach { (id,item) -> NavigationBarItem(selected=tab==id,onClick={
-            if(id==6 && (pocketActive || btReady || flipperLive || usbReady)) {
+            if(id==6 && PocketMonitor.ownsRadio(context)){modeNotice="Stop Pocket RX before opening Long RX."}
+            else if(id==6 && (pocketActive || btReady || flipperLive || usbReady)) {
                 modeNotice=when {
                     pocketActive || btReady -> "Disconnect the Bluetooth link in Flipper before opening Long RX."
                     flipperLive -> "Stop USB reception and unplug the Flipper from the phone before opening Long RX."
@@ -556,12 +572,13 @@ class MainActivity:ComponentActivity(){
             if(attached&&tab==0)IconButton(onClick={update(look.copy(muted=!look.muted))}){Icon(if(look.muted)Icons.Outlined.VolumeOff else Icons.Outlined.VolumeUp,if(look.muted)"Unmute alerts" else "Mute alerts")}
             val flipperConnected=(bluetooth && (btReady || pocketActive && flipperLive)) || (!bluetooth && usbReady)
             val headerConnected=if(tab==5) flipperConnected else attached||status.running
-            if(tab!=6) LinkStatus(when{status.transmitting->"TX";tab==5 && flipperConnected->"CONNECTED";status.running->"RX LIVE";offline->"IQ FILE";headerConnected->"CONNECTED";else->"IDLE"},headerConnected)
+            if(tab!=6) LinkStatus(when{journalActive && journalLinked->"POCKET RX";journalActive->"SYNC";status.transmitting->"TX";tab==5 && flipperConnected->"CONNECTED";status.running->"RX LIVE";offline->"IQ FILE";headerConnected->"CONNECTED";else->"IDLE"},headerConnected)
             IconButton(onClick={quick=true}){Icon(Icons.Outlined.Tune,"Display and alerts")}
             if(tab==5) Image(androidx.compose.ui.res.painterResource(R.drawable.remote_cookie),"KAT Pocket Remote",Modifier.size(24.dp))
 
 
         }
+        PocketSummary{tab=5;bluetooth=true;PocketMonitor.review.value=true}
         val wide=androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp>=700
         Row(Modifier.fillMaxWidth().weight(1f),horizontalArrangement=Arrangement.spacedBy(16.dp)){
         Box(Modifier.weight(1f).fillMaxHeight(),contentAlignment=Alignment.TopCenter) { Box(Modifier.widthIn(max=if(tab==0)960.dp else 840.dp).fillMaxSize()){when(tab){
@@ -625,6 +642,8 @@ class MainActivity:ComponentActivity(){
 
             }
             5->LazyColumn(modifier=Modifier.testTag("flipper-feed"),verticalArrangement=Arrangement.spacedBy(12.dp),contentPadding=PaddingValues(bottom=20.dp)){
+                if(bluetooth || journalActive) item { Frame("POCKET RX") { PocketPanel{selected=it} } }
+                if(journalActive)return@LazyColumn
                 item { Frame("FLIPPER ZERO") {
                     val busy=pocketActive || status.running || status.transmitting || offline
                     val connected=if(bluetooth) btReady || (pocketActive && flipperLive) else usbReady
@@ -966,6 +985,7 @@ internal fun captureChannel(c:Capture):String{
             Text("Direct USB OTG for RTL2832U dongles with R820T / R820T2 / R828D tuners (including RTL-SDR Blog V3/V4). Keep Bias-Tee OFF unless powering an active LNA/antenna; DC-shorted antennas may damage the dongle.",color=Dim,fontSize=11.sp)
         }}
         if(matches("FLIPPER ZERO external probe unknown protocols USB Bluetooth spectrum display scale peak sensitivity gain pulses RSSI recording"))item{Frame("FLIPPER ZERO",Modifier.testTag("flipper-settings")){
+            PocketAlertSettings()
             Choice("USB activity scale",if(look.usbPlotCeiling>0) look.usbPlotCeiling.toString() else "Auto",listOf("Auto","100","300","1000"),true){update(look.copy(usbPlotCeiling=it.toIntOrNull() ?: 0))}
             Choice("Pulse spectrum range (relative dB)",(look.pulseRangeDb.takeIf{it in listOf(30,60,90)} ?: 60).toString(),listOf("30","60","90"),true){update(look.copy(pulseRangeDb=it.toInt()))}
             Text("USB scale sets the top of the activity graph in pulses per update. Spectrum range sets the depth below the strongest band. Both apply immediately and only change the display.",color=Dim,fontSize=12.sp)

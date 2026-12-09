@@ -205,6 +205,7 @@ internal object PocketBle {
 
     private fun start(activity: ComponentActivity, device: BluetoothDevice) {
 
+        if(PocketMonitor.ownsRadio(activity)){Hub.notice.value="Stop Pocket RX first.";return}
         if (active.value || Hub.status.value.running || Hub.offlineBusy.value) return
 
         active.value = true
