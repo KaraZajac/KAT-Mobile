@@ -15,6 +15,8 @@ data class RadioSettings(
     val hopDwellMs:Int=1000, val thresholdDb:Int=10, val minimumPulseUs:Int=20,
     val burstGapUs:Int=20000, val maxCaptures:Int=500,
     val flipperPeakDbm:Int=-65, val flipperShowUnknown:Boolean=true, val showUnknown:Boolean=true, val ignoreDuplicates:Boolean=true,
+    /** PSA's key search on every undecrypted PSA (TEA) frame, in the background: desktop KAT's `autobf` ([KeySearch]). */
+    val psaKeySearch:Boolean=true,
     val autosave:Boolean=true, val includeRaw:Boolean=true, val recordingQuotaMb:Int=1024,
     val fontSize:Int=13, val keepScreen:Boolean=true,
     /** TX power, desktop KAT's `tx_vga_gain` / `tx_amp` (its default: full power). */
@@ -261,6 +263,7 @@ object StateFormat {
             // Desktop's dwell can be as short as 20 ms (its default 100); the app's runs from 250 ms.
             hopDwellMs=i("hop_dwell_ms",base.hopDwellMs).coerceIn(250,30_000),maxCaptures=i("max_captures",base.maxCaptures).let{if(it==0)2000 else it},
             showUnknown=b("show_unknown_signals",base.showUnknown),ignoreDuplicates=b("ignore_duplicates",base.ignoreDuplicates),
+            psaKeySearch=b("autobf",base.psaKeySearch),
             autosave=b("session_autosave",base.autosave),includeRaw=b("include_raw_pairs",base.includeRaw),
             txVga=i("tx_vga_gain",base.txVga),txAmp=b("tx_amp",base.txAmp),
             flipperExternal=values["flipper_radio"]?.lowercase()?.let{it=="external"||it=="ext"}?:base.flipperExternal).also{it.validate()}

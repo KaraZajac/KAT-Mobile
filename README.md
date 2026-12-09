@@ -4,7 +4,9 @@ The Android edition of [KAT](https://github.com/KaraZajac/KAT), the Keyfob Analy
 with a **HackRF**, an **RTL-SDR** or a **Flipper Zero** on USB OTG receives, records and identifies car
 key fob, gate, garage door and sensor signals with KAT's own code, without a computer — and transmits
 with a HackRF or a Flipper Zero: Replay, and KAT's encoders for "Send next code" and the car and gate
-buttons, a rolling code's counter advancing with every press. Key recovery is not part of the app.
+buttons, a rolling code's counter advancing with every press. Key recovery is not part of the app,
+apart from PSA's key search, which finds an undecrypted PSA remote's key in the background as
+desktop KAT does.
 
 KAT Mobile was written by **AcidCooKie** as an Android adaptation of KAT, and is maintained here as
 KAT's official Android app.
@@ -55,7 +57,7 @@ arising from use of this software.
   [FlipperZeroEmu](https://github.com/KaraZajac/FlipperZeroEmu), which runs the real Unleashed 095
   and Doctor 006 firmware and the Remote with an emulated CC1101 module (Dual RX either way round,
   transmissions through either radio). They have not yet run on a real Flipper.
-- **KAT's core** — KAT 1.41.0's receive pipeline (burst detection, channel filtering, the AM and
+- **KAT's core** — KAT 1.42.2's receive pipeline (burst detection, channel filtering, the AM and
   FM slicers), its protocol decoders and encoders and its embedded keys, built from KAT's Rust
   source and called over JNI. A signal is listed with its protocol, bit count, whether its
   checksum holds, and its serial, button and counter, as KAT lists them; frames that fail their
@@ -153,9 +155,10 @@ device). Test a transmission on air with a receiver you own (KAT with an RTL-SDR
   USB (`HackRfUsb.kt`, and `Transmit.kt` for desktop KAT's transmit sequence), RTL-SDR over USB
   (`RtlSdrUsb.kt`), the Flipper Zero's console over USB CDC (`FlipperUsb.kt`), the radio service,
   storage, import and export, and the tests.
-- `native/src/` — KAT 1.41.0's code: its receive pipeline, decoders, encoders and transmit waveform
-  (`radio/tx.rs`). Four files leave out what the app does not have (key recovery, the user's key
-  files, the vulnerability database), a few carry small edits for the app, and the recordings
+- `native/src/` — KAT 1.42.2's code: its receive pipeline, decoders, encoders and transmit waveform
+  (`radio/tx.rs`), and PSA's key search. Three files leave out what the app does not have (the
+  other key recovery, the user's key files, the vulnerability database), a few carry small edits
+  for the app, and the recordings
   named in comments and tests keep their older paths. `lib.rs`, `mobile_rx.rs`,
   `mobile_tx.rs`, `mobile_rtlsdr.rs`, `mobile_flipper.rs` and `mobile_ble.rs` are the JNI layer
   (`mobile_tx.rs` does what desktop KAT's app does around its encoders; `mobile_ble.rs` reads the

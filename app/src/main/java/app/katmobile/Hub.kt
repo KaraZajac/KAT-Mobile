@@ -94,6 +94,30 @@ object Hub {
     @Synchronized fun rememberPocketFrequency(hz:Long){settings.value=settings.value.copy(frequency=hz);persist()}
     @Synchronized fun configure(s:RadioSettings){check(!loading.value){"The saved session is still opening"};check(!status.value.running&&!offlineBusy.value){"Stop reception or analysis before changing settings"};s.validate();settings.value=s;persist()}
     @Synchronized fun add(c:Capture){
+        // An undecrypted PSA (TEA) frame waits for PSA's key search ([KeySearch]) and joins the list
+        // when it ends. Without the search (Settings): a listed PSA frame joins undecrypted and an
+        // unchecked one is dropped, as desktop KAT does without `autobf`.
+        val need=KeySearch.need(c.decode)?:return addListed(c)
+        fun undecrypted(why:String)=c.copy(recognition=c.recognition.replace("Key search pending",why))
+        if(!settings.value.psaKeySearch)return if(need.unchecked)Unit else addListed(undecrypted("key search off"))
+        when(val known=KeySearch.known(need)){
+            is KeySearch.Outcome.Recovered->return add(c.withKey(known))
+            is KeySearch.Outcome.NotFound->return if(need.unchecked)Unit else addListed(c.withoutKey(known))
+            null->{}
+        }
+        val fresh=!KeySearch.waiting(need)
+        val queued=KeySearch.submit(need,c.decode){outcome->
+            when(outcome){
+                is KeySearch.Outcome.Recovered->{val found=c.withKey(outcome);add(found);log("PSA key found · ${outcome.label} · serial ${found.serial}")}
+                is KeySearch.Outcome.NotFound->if(!need.unchecked)addListed(c.withoutKey(outcome))
+            }
+        }
+        if(queued&&fresh)log("PSA frame · searching its key (${KeySearch.searching.value} waiting)")
+        // Too many frames wait already (a burst of noise): an unchecked one is dropped, a listed one joins undecrypted.
+        if(!queued&&!need.unchecked)addListed(undecrypted("key search skipped: too many waiting"))
+    }
+    /** [c] into the list ([add] once PSA's key search, if any, has ended). */
+    @Synchronized private fun addListed(c:Capture){
         val identity=c.identity
         val same=captures.value.lastOrNull{it.frequency==c.frequency && it.modulation==c.modulation && it.identity==identity &&
                 it.source==c.source}

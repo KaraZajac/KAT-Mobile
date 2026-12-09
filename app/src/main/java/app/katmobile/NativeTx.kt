@@ -28,7 +28,8 @@ object NativeTx {
             addProperty("action",action)
             button?.let{addProperty("button",it)}
             if(c.decode.isNotBlank())add("decode",JsonParser.parseString(c.decode))
-            if(action=="replay")add("pulses",gson.toJsonTree(c.pulses.map{if(it.level)it.duration_us else -it.duration_us}))
+            // Replay sends them; the encoder keeps their bit clock (desktop KAT's `Capture::tx_clock`).
+            if(c.pulses.isNotEmpty())add("pulses",gson.toJsonTree(c.pulses.map{if(it.level)it.duration_us else -it.duration_us}))
             addProperty("frequency",c.frequency)
             addProperty("received",c.modulation)
             // An imported file's own preset (its deviation), which desktop KAT sends with too.

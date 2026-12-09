@@ -57,6 +57,14 @@ pub struct Decode {
     /// Encoder state the frame does not carry (`extra`), hex.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extra: Option<String>,
+    /// An undecrypted PSA (TEA) frame, whose key PSA's key search finds ([key_search]): the app
+    /// runs it in the background, as desktop KAT's `autobf` does.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub key_search: bool,
+    /// A frame of PSA's adaptive AM path that its fast path could not decrypt (`PSA [unchecked]`):
+    /// it counts only once the key search finds its key, and the app lists it only then.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unchecked: bool,
 }
 
 fn hex(value: &str) -> Result<u64, String> {
@@ -75,6 +83,8 @@ impl Decode {
             bits: d.data_count_bit,
             encoder_capable: d.encoder_capable,
             extra: d.extra.map(|e| format!("{e:X}")),
+            key_search: crate::protocols::psa_needs_key_search(protocol, d.serial, d.data, d.extra),
+            unchecked: protocol == crate::protocols::PSA_UNCHECKED_NAME,
         }
     }
 
@@ -104,9 +114,10 @@ pub struct Decoded {
     pub decode: Decode,
 }
 
-/// The protocols that read a burst (as [crate::identify]), each with its decode.
+/// The protocols that read a burst (as [crate::identify]), each with its decode, and the PSA frames
+/// that only PSA's key search can decrypt, marked ([Decode::key_search]).
 pub fn decode(durations: &[i32], frequency: u64, fm: bool, receive_path: bool) -> Result<Vec<Decoded>, String> {
-    Ok(crate::scan(durations, frequency, fm, receive_path)?
+    Ok(crate::scan(durations, frequency, fm, receive_path, true)?
         .into_iter()
         .map(|(r, name, d)| Decoded { decode: Decode::new(&name, &d), name: r.name, bits: r.bits, integrity: r.integrity })
         .collect())
@@ -293,7 +304,10 @@ pub fn plan(req: &TxRequest) -> Result<TxPlan, String> {
                 "button" => Some(req.button.ok_or("No button given")?),
                 _ => None,
             };
-            let (signal, pressed, sent) = encode(decode, button)?;
+            // The capture's pulses, when the app sends them, give the remote's own bit clock; a
+            // recording it cannot read only costs that (the encoder's nominal timing), not the send.
+            let recorded = pulses_of(&req.pulses).unwrap_or_default();
+            let (signal, pressed, sent) = encode(decode, button, &recorded)?;
             (signal, Some(pressed), sent)
         }
         other => return Err(format!("Unknown transmit action: {other}")),
@@ -329,8 +343,10 @@ fn is_gate(protocol: &str) -> bool {
 }
 
 /// The encoder's transmission for `decode` with `button` (None: the captured button's next
-/// code), the button pressed, and the capture's decode after it when the code rolls.
-fn encode(decode: &Decode, button: Option<u8>) -> Result<(Vec<LevelDuration>, u8, Option<Decode>), String> {
+/// code), the button pressed, and the capture's decode after it when the code rolls. `recorded`:
+/// the capture's pulses (empty when the app has none), whose bit clock the transmission keeps, as
+/// desktop KAT's `Capture::tx_clock`.
+fn encode(decode: &Decode, button: Option<u8>, recorded: &[LevelDuration]) -> Result<(Vec<LevelDuration>, u8, Option<Decode>), String> {
     if !decode.encoder_capable {
         return Err(format!("{}: KAT cannot build this remote's frames (its key is not known)", decode.protocol));
     }
@@ -344,13 +360,16 @@ fn encode(decode: &Decode, button: Option<u8>) -> Result<(Vec<LevelDuration>, u8
         if !p.supports_encoding() {
             return Err(format!("Protocol {} does not support encoding", decode.protocol));
         }
-        // A Mobile `Decode` carries no raw pulses, so there is no captured clock to transmit at
-        // (KAT's desktop `Capture::tx_clock_te`): Mobile sends at the encoder's nominal timing.
-        crate::protocols::transmission(p, &from, button, None, None)
+        // The remote's own bit clock, as the protocol measures it from the capture's pulses
+        // (desktop's `Capture::tx_clock`): PSA's fast remotes go out at their own half bit
+        // (`encode_at_clock`), the others re-timed to it within a few percent. Without pulses (an
+        // imported key file), the encoder's nominal timing.
+        let clock = if recorded.is_empty() { None } else { p.tx_clock(&from, recorded) };
+        crate::protocols::transmission(p, &from, button, None, clock)
             .ok_or_else(|| format!("{}: the encoder made no frame for this capture", decode.protocol))?
     };
     let pressed = button.or(from.button).unwrap_or(0);
-    let sent = match sent_frame(&mut registry, &decode.protocol, &from, pressed, &upload) {
+    let sent = match sent_frame(&mut registry, &decode.protocol, &from, button, &upload) {
         Some(s) if advances(&registry, &decode.protocol, &from, &s) => Some(store_sent_frame(decode, &s)),
         _ => None,
     };
@@ -371,17 +390,23 @@ fn on_air(upload: &[LevelDuration], merge: bool) -> Vec<LevelDuration> {
     stream
 }
 
-/// The frame `upload` carries: what the encoder reports building, else the last frame the
-/// protocol's own decoder reads from it with the capture's serial, completed with the encoder
-/// state the air does not carry. Desktop's `app/tx.rs` `sent_frame`.
+/// The frame `upload` carries, sent with `button` (None: "Send next code", the captured button
+/// through `encode_next`): what the encoder reports building (`sent_signal` /
+/// `sent_signal_next`, PSA), else the last frame the protocol's own decoder reads from it with the
+/// capture's serial, completed with the encoder state the air does not carry. Desktop's
+/// `app/tx.rs` `sent_frame`.
 fn sent_frame(
     registry: &mut ProtocolRegistry,
     protocol: &str,
     from: &DecodedSignal,
-    button: u8,
+    button: Option<u8>,
     upload: &[LevelDuration],
 ) -> Option<DecodedSignal> {
-    if let Some(sent) = registry.get(protocol).and_then(|p| p.sent_signal(from, button)) {
+    let reported = registry.get(protocol).and_then(|p| match button {
+        Some(b) => p.sent_signal(from, b),
+        None => p.sent_signal_next(from),
+    });
+    if let Some(sent) = reported {
         return Some(sent);
     }
     let sent = [true, false].into_iter().find_map(|merge| {
@@ -429,7 +454,39 @@ fn store_sent_frame(capture: &Decode, sent: &DecodedSignal) -> Decode {
         bits: sent.data_count_bit,
         encoder_capable: capture.encoder_capable,
         extra: sent.extra.map(|e| format!("{e:X}")),
+        key_search: false,
+        unchecked: false,
     }
+}
+
+/// What PSA's key search made of a decode ([key_search]).
+#[derive(Serialize, Debug, PartialEq, Eq)]
+pub struct KeySearchResult {
+    /// "recovered"; "not_found" (a PSA frame no key fits, listed undecrypted); "dropped" (an
+    /// unchecked frame no key fits: noise, not listed); "not_needed".
+    pub result: &'static str,
+    /// The search that ran: "PSA BF2" for a key found in that range, "PSA BF1/BF2" for a miss.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// The decode with the key's fields (plain PSA, encoder-capable), when recovered.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decode: Option<Decode>,
+}
+
+/// Run PSA's key search on a capture's decode, as desktop KAT's `autobf` does (`app/auto_bf.rs`):
+/// ProtoPirate's BF1 and BF2 ranges, 2^24 TEA keys each, on every core. Seconds on a phone, so the
+/// app runs it on a thread of its own, never the receiver's.
+pub fn key_search(decode: &Decode) -> Result<KeySearchResult, String> {
+    use crate::protocols::PsaAutoKeySearch;
+    let d = decode.signal()?;
+    Ok(match crate::protocols::psa_auto_key_search(&decode.protocol, &d) {
+        PsaAutoKeySearch::NotNeeded => KeySearchResult { result: "not_needed", label: None, decode: None },
+        PsaAutoKeySearch::Recovered(found, label) => {
+            KeySearchResult { result: "recovered", label: Some(label), decode: Some(Decode::new("PSA", &found)) }
+        }
+        PsaAutoKeySearch::NotFound(label) => KeySearchResult { result: "not_found", label: Some(label), decode: None },
+        PsaAutoKeySearch::Dropped => KeySearchResult { result: "dropped", label: None, decode: None },
+    })
 }
 
 /// Pulses as the app holds them (µs, positive while high) as level/duration pairs.
@@ -572,6 +629,22 @@ pub extern "system" fn Java_app_katmobile_NativeDecoder_nativeDecode(
     }))
     .unwrap_or_else(|_| Err("Decoder input was rejected".into()));
     let text = result.map(|v| json(&v)).unwrap_or_else(|_| "[]".into());
+    jstring_of(&mut env, text)
+}
+
+/// PSA's key search on a capture's decode (JSON): a [KeySearchResult] as JSON.
+#[no_mangle]
+pub extern "system" fn Java_app_katmobile_NativeDecoder_nativeKeySearch(mut env: JNIEnv, _class: JClass, decode: JString) -> jstring {
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<KeySearchResult, String> {
+        let text = string_arg(&mut env, &decode)?;
+        let decode: Decode = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+        key_search(&decode)
+    }))
+    .unwrap_or_else(|_| Err("The key search failed on this capture".into()));
+    let text = match result {
+        Ok(found) => json(&found),
+        Err(e) => json(&serde_json::json!({ "result": "error", "error": e })),
+    };
     jstring_of(&mut env, text)
 }
 

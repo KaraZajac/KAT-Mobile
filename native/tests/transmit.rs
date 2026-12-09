@@ -96,6 +96,8 @@ fn the_car_menu_and_the_gate_menu_are_desktops() {
         bits: 80,
         encoder_capable: true,
         extra: None,
+        key_search: false,
+        unchecked: false,
     };
     let actions = tx_actions(&car);
     assert!(actions.encodes && !actions.gate, "{actions:?}");
@@ -251,6 +253,8 @@ fn decode_of(protocol: &str) -> Decode {
         bits: 64,
         encoder_capable: false,
         extra: None,
+        key_search: false,
+        unchecked: false,
     }
 }
 

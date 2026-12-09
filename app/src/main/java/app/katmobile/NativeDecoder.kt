@@ -32,6 +32,14 @@ object NativeDecoder {
         }.getOrNull()
     }
     fun reset(){if(available)nativeReset()}
+    /**
+     * PSA's key search on a capture's [decode] (JSON), as desktop KAT's `autobf`: {"result":
+     * "recovered" with the key's "decode", "not_found", "dropped" or "not_needed", "label": the
+     * search}. Every core for seconds: only on [KeySearch]'s thread, never the receiver's.
+     */
+    fun keySearch(decode:String):String=
+        if(!available)"""{"result":"error"}""" else runCatching{nativeKeySearch(decode)}.getOrDefault("""{"result":"error"}""")
+    @JvmStatic private external fun nativeKeySearch(decode:String):String
     @JvmStatic private external fun nativeCatalog():String
     @JvmStatic private external fun nativeDecode(pulses:IntArray,frequency:Long,fm:Boolean,receiverPath:Boolean):String
     @JvmStatic private external fun nativeReset()

@@ -2,6 +2,28 @@
 
 All notable changes to KAT Mobile are documented here.
 
+## [Unreleased]
+
+PSA (Peugeot, Citroën) as KAT 1.42.1 and 1.42.2 have it, and PSA's key search: a 2016 Peugeot 208 and the other TEA-mode PSA remotes now read and send from the phone.
+
+### Added
+
+- **PSA's key search** (Settings, SIGNAL / DETECTION; on by default), as desktop KAT's `autobf` runs it. An undecrypted PSA (TEA) frame gets ProtoPirate's BF1/BF2 search, 2^24 keys each on every core, in the background and one frame at a time, never on the receiver's thread. The signal appears when its search ends. With its key, it lists the remote's serial, button and counter and can be sent; without, a frame of PSA's AM path that only the search could confirm is dropped as noise. A new remote costs a few seconds, and copies of a frame wait for its one search.
+  - The 2016 Peugeot 208 (BF2) and the Peugeot 307 (BF1) read for the first time in KAT Mobile. Run through KAT Mobile's decoder and key search, the 208's recordings give the frames desktop KAT reads, serial AE74FA.
+  - This is the one key search in KAT Mobile. The rest of key recovery stays on the desktop.
+
+### Fixed
+
+- **PSA BF2 remotes** (KAT 1.42.1): their frames are read with BF2's own layout and CRC, so a 2016 Peugeot 208's button and counter are right and its next code is one the car knows.
+- **Fast PSA remotes go out at their own half bit** (KAT 1.42.2). A 208 (110 µs) was sent at PSA's 250 µs; it is now sent at the half bit measured from its recording, framed as the remote sends it: 54 preamble pairs and the frame, then 14 pairs and the frame again.
+- **Send next code keeps a PSA remote's button** (KAT 1.42.2). A captured Unlock was sent as Lock, because PSA's codes overlap KAT's generic commands; the frame kept as sent is now the one sent.
+- **Send next code and the car buttons keep the remote's clock**, as desktop KAT has since 1.34.4. The app now passes the capture's pulses with them: PSA's fast remotes are built at their own half bit, and another encoder's upload is re-timed to the remote's clock when it is within a few percent. KAT Mobile used to send at the encoder's nominal timing.
+
+### Receive core
+
+- From KAT 1.42.2: `psa.rs` (now KAT's own, the key search included), the protocol trait's transmit hooks (`tx_clock`, `encode_at_clock`, `sent_signal_next`), `tx_copies.rs` and `capture.rs`. KAT 1.42.0's FAAC SLH seed recovery is desktop key recovery and stays out; without a user's recovered seeds, which KAT Mobile cannot hold, the FAAC SLH decoder reads as before.
+- Tested: `native/tests/psa_key_search.rs` reads a 208 frame, finds its key, and plans Send next code at the remote's 108 µs half bit with its button kept, a frame that reads back as the next one. `KeySearchTest` checks the queue: one search per frame, copies take its result, at most 32 frames waiting.
+
 ## [1.42.0] - 2026-12-08
 
 Every remote KAT reads now arrives over Bluetooth, car keys included, and everything KAT sends can go out over Bluetooth. This needs KAT Pocket Remote 0.13 on the Flipper. The receive core is still KAT 1.41.0's.

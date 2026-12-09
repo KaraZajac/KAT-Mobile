@@ -67,14 +67,17 @@ pub fn catalog()->Vec<ProtocolEntry>{
 
 /// Format identity only: no keys, counters, serials or payloads ([mobile_tx::decode] has those).
 pub fn identify(durations:&[i32],frequency:u64,fm:bool)->Result<Vec<Recognition>,String>{
-    Ok(scan(durations,frequency,fm,false)?.into_iter().map(|(r,_,_)|r).collect())
+    Ok(scan(durations,frequency,fm,false,false)?.into_iter().map(|(r,_,_)|r).collect())
 }
 pub fn identify_receive(durations:&[i32],frequency:u64,fm:bool)->Result<Vec<Recognition>,String>{
-    Ok(scan(durations,frequency,fm,true)?.into_iter().map(|(r,_,_)|r).collect())
+    Ok(scan(durations,frequency,fm,true,false)?.into_iter().map(|(r,_,_)|r).collect())
 }
 /// The protocols that read a burst, one per decoder: its identity, and the decode with the name
-/// KAT gives the capture (the decode's display name, e.g. "KeeLoq (DoorHan)").
-fn scan(durations:&[i32],frequency:u64,fm:bool,receive_path:bool)->Result<Vec<(Recognition,String,protocols::DecodedSignal)>,String>{
+/// KAT gives the capture (the decode's display name, e.g. "KeeLoq (DoorHan)"). `key_search`: also
+/// the PSA frames only its key search can decrypt (TEA; `PSA [unchecked]` from the adaptive AM
+/// path), as PSA with "Key search pending" ([mobile_tx::key_search] confirms them; desktop's
+/// `autobf`). Without it, as before: only what the decoders confirm on their own.
+fn scan(durations:&[i32],frequency:u64,fm:bool,receive_path:bool,key_search:bool)->Result<Vec<(Recognition,String,protocols::DecodedSignal)>,String>{
     if durations.len()>32768||frequency>u32::MAX as u64{return Err("Input outside decoder bounds".into())}
     let mut pulses=Vec::with_capacity(durations.len());
     for &value in durations {
@@ -83,21 +86,23 @@ fn scan(durations:&[i32],frequency:u64,fm:bool,receive_path:bool)->Result<Vec<(R
         pulses.push(LevelDuration::new(value>0,duration));
     }
     let mut registry=engine().lock().unwrap_or_else(|e|e.into_inner());
-    registry.set_auto_key_search(false);
+    registry.set_auto_key_search(key_search);
     let modulation=Some(if fm{capture::RfModulation::FM}else{capture::RfModulation::AM});
     let decoded=if receive_path{registry.process_signal_stream_path(&pulses,frequency as u32,modulation)}else{registry.process_signal_stream_rf(&pulses,frequency as u32,modulation)};
     let mut results:Vec<(Recognition,String,protocols::DecodedSignal)>=Vec::new();
     for (name,data,_) in decoded {
-        if name.contains("unchecked"){continue}
+        // Its check is the key search, which the app runs: an undecrypted TEA frame can pass no other.
+        let search=key_search&&protocols::psa_needs_key_search(&name,data.serial,data.data,data.extra);
+        if name.contains("unchecked")&&!search{continue}
         // The listed name is the decoder's; the manufacturer or key in a display name stays in the decode.
-        let canonical=protocols::protocol_info(&name).map(|i|i.decoder.to_string())
-            .unwrap_or_else(||name.split(" (").next().unwrap_or("Unknown").to_string());
+        let canonical=if search{"PSA".to_string()}else{protocols::protocol_info(&name).map(|i|i.decoder.to_string())
+            .unwrap_or_else(||name.split(" (").next().unwrap_or("Unknown").to_string())};
         if canonical.contains("unchecked"){continue}
         let checksum=protocols::has_checksum_for(&name,data.data_count_bit,data.extra);
-        if checksum&&!data.crc_valid{continue}
+        if checksum&&!data.crc_valid&&!search{continue}
         if results.iter().any(|(r,_,_)|r.name==canonical){continue}
         results.push((Recognition{name:canonical,bits:data.data_count_bit,
-            integrity:if checksum{"CRC/check OK"}else{"Format match; no checksum"}.into()},name,data));
+            integrity:if search{"Key search pending"}else if checksum{"CRC/check OK"}else{"Format match; no checksum"}.into()},name,data));
         if results.len()==16{break}
     }
     Ok(results)
