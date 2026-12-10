@@ -65,7 +65,13 @@ internal fun Capture.identifyPrincetonPreview():Capture {
 
 internal fun Capture.pairedLampPreview():List<Pulse>? {
     val times=edgePreview?.ledUs ?: return null
-    if(source!="Pocket BLE live" || modulation!="AM" || frequency !in 433919001L..433920999L ||
+    if(source!="Pocket BLE live") return null
+    return confirmedLampPulses(times)
+}
+
+/** The same personal LED reference frame for measured USB and Bluetooth receptions. */
+internal fun Capture.confirmedLampPulses(times:List<Int>):List<Pulse>? {
+    if(modulation!="AM" || frequency !in 433919001L..433920999L ||
         !protocol.startsWith("Princeton") || times.size!=50 || times.any { it !in 1..30000 } ||
         times[49]<3000) return null
     val matches=(0 until 24).all { bit ->

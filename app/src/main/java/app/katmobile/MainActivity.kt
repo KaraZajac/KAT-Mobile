@@ -176,7 +176,13 @@ class MainActivity:ComponentActivity(){
     }
     override fun onStart(){super.onStart();ConnectedRx.visible=true;ownScreen=false}
     override fun onResume(){super.onResume();ownScreen=false}
-    override fun onDestroy(){if(isFinishing || !ConnectedRx.appearance(this).backgroundRx || PocketBle.ready.value)PocketBle.stop();unregisterReceiver(receiver);super.onDestroy()}
+    override fun onDestroy(){
+        // During active background RX the foreground service owns the radio.
+        val receiving=PocketBle.active.value && Hub.status.value.running
+        if(!ConnectedRx.appearance(this).backgroundRx || (!receiving && !isChangingConfigurations)) PocketBle.stop()
+        unregisterReceiver(receiver)
+        super.onDestroy()
+    }
     override fun onStop(){super.onStop();ConnectedRx.visible=false
         if(!isChangingConfigurations && !ownScreen)leftApp()
         Hub.persist()}
@@ -200,6 +206,8 @@ class MainActivity:ComponentActivity(){
     choosePocket:()->Unit,
     incomingZip:android.net.Uri?, dismissZip:()->Unit
 ){
+    var updateCheck by remember { mutableIntStateOf(0) }
+    UpdatePrompt(updateCheck)
     val pocketActive by PocketBle.active.collectAsStateWithLifecycle()
     val pocketChoice by PocketBle.selected.collectAsStateWithLifecycle()
     val s by Hub.settings.collectAsStateWithLifecycle();val status by Hub.status.collectAsStateWithLifecycle()
@@ -250,7 +258,7 @@ class MainActivity:ComponentActivity(){
     val alerts=rememberUpdatedState(look)
     LaunchedEffect(Unit){Hub.detections.collect{isNew->val a=alerts.value;if((ConnectedRx.visible || Hub.status.value.radioKind!=RadioKind.FLIPPER) && (!a.unique||isNew))alertSignal(context,a)}}
     if(quick)AlertDialog(onDismissRequest={quick=false},title={Text("Display & alerts")},text={Column(Modifier.verticalScroll(rememberScrollState())){AppearanceControls()}},confirmButton={TextButton(onClick={quick=false}){Text("Done")}})
-    var tab by rememberSaveable{mutableIntStateOf(0)}
+    var tab by rememberSaveable{mutableIntStateOf(if(PocketBle.active.value || (status.running && status.radioKind==RadioKind.FLIPPER)) 5 else 0)}
     val iqReport by Hub.openedIqReport.collectAsStateWithLifecycle()
     iqReport?.let { key ->
         val report=remember(key){AnalysisHistory.read(context,android.net.Uri.parse(key))}
@@ -294,7 +302,7 @@ class MainActivity:ComponentActivity(){
             if (status.running) RadioService.action(context, "STOP")
         }
     }
-    var bluetooth by rememberSaveable { mutableStateOf(false) }
+    var bluetooth by rememberSaveable { mutableStateOf(PocketBle.active.value) }
     var longRxListening by rememberSaveable { mutableStateOf<Boolean?>(null) }
     var longRxSetup by remember { mutableStateOf(false) }
     var modeNotice by remember { mutableStateOf<String?>(null) }
@@ -800,8 +808,8 @@ class MainActivity:ComponentActivity(){
 
             }
             2->Archive(status) { file, share -> shareRecording = share; recordingSheet = file.path }
-            4->AboutPage()
-            3->Settings(s,status.running||offline,{import.launch(arrayOf("*/*"))},probeFlipper){quick=true}
+            4->AboutPage{updateCheck++}
+            3->Settings(s,status.running||offline,{import.launch(arrayOf("*/*"))},probeFlipper,{updateCheck++}){quick=true}
         } } }
         if(wide&&tab==0)Column(Modifier.width(310.dp).fillMaxHeight()){
             Text("LIVE CAPTURES",color=Cyan,fontFamily=MeterFont,fontSize=12.sp,modifier=Modifier.padding(bottom=12.dp))
@@ -947,7 +955,7 @@ internal fun captureChannel(c:Capture):String{
     }
 }
 
-@Composable private fun Settings(s:RadioSettings,running:Boolean,import:()->Unit,probeFlipper:()->Unit,appearance:()->Unit){
+@Composable private fun Settings(s:RadioSettings,running:Boolean,import:()->Unit,probeFlipper:()->Unit,checkUpdate:()->Unit,appearance:()->Unit){
     var edit by remember(s){mutableStateOf(s)}
     var frequency by remember(s){mutableStateOf((s.frequency/1e6).toString())}
     var catalog by remember{mutableStateOf(false)}
@@ -965,6 +973,7 @@ internal fun captureChannel(c:Capture):String{
     LazyColumn(Modifier.testTag("settings-list"),verticalArrangement=Arrangement.spacedBy(14.dp),contentPadding=PaddingValues(bottom=30.dp)){
         item{Text("Settings",fontSize=28.sp,fontWeight=FontWeight.Bold);Text("KAT controls · USB reception",color=Dim,fontSize=12.sp)}
         item{OutlinedTextField(search,{search=it},label={Text("Search settings")},singleLine=true,modifier=Modifier.fillMaxWidth())}
+        if(matches("updates github stable check on startup version"))item{Frame("APP UPDATES"){UpdateSettings(checkUpdate)}}
         if(matches("appearance theme colors vibration sound mute alerts waterfall palette shortcuts layout signals"))item{OutlinedButton(onClick=appearance,modifier=Modifier.fillMaxWidth()){Text("Appearance & alerts   ·   "+look.theme)}}
         if(matches("PROTOCOLS / KAT RX "))item{Frame("PROTOCOLS / KAT RX"){
             Text(if(NativeDecoder.available)"${NativeDecoder.protocols.size} native KAT receive decoders"else"Native core unavailable",color=Green,fontSize=15.sp)
@@ -1009,11 +1018,12 @@ internal fun captureChannel(c:Capture):String{
             Toggle("Bias-Tee (~4.5 V DC)",edit.rtlBiasTee,!running){edit=edit.copy(rtlBiasTee=it)}
             Text("Direct USB OTG for RTL2832U dongles with R820T / R820T2 / R828D tuners (including RTL-SDR Blog V3/V4). Keep Bias-Tee OFF unless powering an active LNA/antenna; DC-shorted antennas may damage the dongle.",color=Dim,fontSize=11.sp)
         }}
-        if(matches("FLIPPER ZERO external probe unknown protocols USB Bluetooth spectrum display scale peak sensitivity gain pulses RSSI recording background screen locked notify notification vibration modulation preset AM FM FSK F4 Ford Jaguar"))item{Frame("FLIPPER ZERO",Modifier.testTag("flipper-settings")){
+        if(matches("FLIPPER ZERO auto export file name prefix date time test compare folder receptions external probe unknown protocols USB Bluetooth spectrum display scale peak sensitivity gain pulses RSSI recording background screen locked notify notification vibration modulation preset AM FM FSK F4 Ford Jaguar"))item{Frame("FLIPPER ZERO",Modifier.testTag("flipper-settings")){
             Choice("Receive (one radio)",if(edit.flipperFm) "FM" else "AM",listOf("AM","FM"),!running){edit=edit.copy(flipperFm=it=="FM")}
             Choice("AM preset",FlipperPresets.label(edit.flipperAmPreset),FlipperPresets.AM.map(FlipperPresets::label),!running){l->edit=edit.copy(flipperAmPreset=FlipperPresets.AM.first{FlipperPresets.label(it)==l})}
             Choice("FM preset",FlipperPresets.label(edit.flipperFmPreset),FlipperPresets.FM.map(FlipperPresets::label),!running){l->edit=edit.copy(flipperFmPreset=FlipperPresets.FM.first{FlipperPresets.label(it)==l})}
             Text("The preset sets the Flipper's receiver, and a remote is read only with one near its own modulation: a Ford or Jaguar Land Rover key needs FM with F4, a PSA key F3, a Kia FM476. Dual RX receives with the AM preset on one radio and the FM preset on the other. Over Bluetooth, KAT Pocket Remote 0.14 takes any preset on either firmware. Over USB, doctor-firmware's rx_raw takes them (F3, F2 and Honda1 only from its setting_user file); other firmwares receive with their own AM.",color=Dim,fontSize=12.sp)
+            ReportSettings()
             Toggle("Keep connected RX running in background",look.backgroundRx,!running){update(look.copy(backgroundRx=it))}
             Toggle("Notify on background reception",look.backgroundNotice,look.backgroundRx){update(look.copy(backgroundNotice=it))}
             Toggle("Detection vibration",look.vibration,true){update(look.copy(vibration=it))}
@@ -1040,16 +1050,35 @@ internal fun captureChannel(c:Capture):String{
     }
 }
 
-@Composable private fun AboutPage(){
+@Composable private fun AboutAction(label:String, icon:androidx.compose.ui.graphics.vector.ImageVector, tint:Color, modifier:Modifier, click:()->Unit) {
+    Surface(onClick=click, modifier=modifier, shape=RoundedCornerShape(10.dp),
+        color=androidx.compose.ui.graphics.lerp(Panel,tint,0.07f), border=BorderStroke(1.dp,tint.copy(alpha=0.38f))) {
+        Column(Modifier.padding(horizontal=2.dp,vertical=8.dp),horizontalAlignment=Alignment.CenterHorizontally,
+            verticalArrangement=Arrangement.spacedBy(4.dp)) {
+            Icon(icon,contentDescription=null,tint=tint,modifier=Modifier.size(19.dp))
+            Text(label,fontSize=11.sp,lineHeight=14.sp,fontWeight=FontWeight.Medium,textAlign=androidx.compose.ui.text.style.TextAlign.Center)
+        }
+    }
+}
+
+@Composable private fun AboutPage(checkUpdate:()->Unit){
     val uriHandler=androidx.compose.ui.platform.LocalUriHandler.current
     var whatsNew by rememberSaveable{mutableStateOf(false)}
     if(whatsNew)WhatsNew{whatsNew=false}
     LazyColumn(Modifier.testTag("about-list"),verticalArrangement=Arrangement.spacedBy(14.dp),contentPadding=PaddingValues(bottom=24.dp)){
         item{Text("About",style=MaterialTheme.typography.headlineMedium)}
-        item{Frame("KAT MOBILE"){Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){OutlinedButton(onClick={whatsNew=true}){Text("What's new")};OutlinedButton(onClick={uriHandler.openUri("https://kat.karazajac.io/")}){Text("Kara Zajac ↗")}};OutlinedButton(
-            onClick={uriHandler.openUri("https://github.com/KaraZajac/KAT-Mobile")},
-            modifier=Modifier.fillMaxWidth()
-        ){Text("Explore KAT Mobile on GitHub ↗")};Text("KAT Mobile RX ${BuildConfig.VERSION_NAME}\nReceive core: KAT ${BuildConfig.KAT_CORE}\nRadios: HackRF (RX + TX) · RTL-SDR R820T/R820T2/R828D (RX only) · Flipper Zero (RX + TX, its command line)\nConnections: Android USB Host or Bluetooth with KAT Pocket Remote.",fontSize=12.sp,color=Dim);Text("${NativeDecoder.protocols.size} native KAT receive decoders, plus Nexus/TFA and Rubicson/Solight sensors. A format match does not confirm a manufacturer; not every physical model has been verified.",fontSize=12.sp,color=Dim);Text("KAT's receive core identifies each signal, and KAT's encoders send Replay, Send next code and the car and gate buttons through the HackRF or a Flipper Zero (a signal's details, Transmit). Key recovery is not part of the app, apart from PSA's key search, which finds an undecrypted PSA remote's key in the background as desktop KAT does (Settings, SIGNAL / DETECTION). Imported FOB metadata is preserved.",fontSize=12.sp,color=Dim);Text("Long Range Remote RX",fontWeight=FontWeight.Bold)
+        item{Column(Modifier.fillMaxWidth().background(Panel,RoundedCornerShape(8.dp)).padding(12.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+            Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){
+                Text("KAT MOBILE",color=Color(0xff65cfff),fontFamily=MeterFont,fontWeight=FontWeight.Bold,letterSpacing=1.sp)
+                Text("Version – "+BuildConfig.VERSION_NAME,color=Green,fontFamily=MeterFont,fontSize=13.sp)
+            }
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(5.dp)){
+                AboutAction("Changes",Icons.Outlined.AutoAwesome,Color(0xff93caff),Modifier.weight(1f)){whatsNew=true}
+                AboutAction("Update",Icons.Outlined.SystemUpdate,Green,Modifier.weight(1f),checkUpdate)
+                AboutAction("Website",Icons.Outlined.AccountCircle,Color(0xffc3a5ff),Modifier.weight(1f)){uriHandler.openUri("https://kat.karazajac.io/")}
+                AboutAction("GitHub",Icons.Outlined.Code,Color(0xffe7bc83),Modifier.weight(1f)){uriHandler.openUri("https://github.com/KaraZajac/KAT-Mobile")}
+            }
+            Text("Receive core: KAT ${BuildConfig.KAT_CORE}\nRadios: HackRF (RX + TX) · RTL-SDR R820T/R820T2/R828D (RX only) · Flipper Zero (RX + TX, its command line)\nConnections: Android USB Host or Bluetooth with KAT Pocket Remote.",fontSize=12.sp,color=Dim);Text("${NativeDecoder.protocols.size} native KAT receive decoders, plus Nexus/TFA and Rubicson/Solight sensors. A format match does not confirm a manufacturer; not every physical model has been verified.",fontSize=12.sp,color=Dim);Text("KAT's receive core identifies each signal, and KAT's encoders send Replay, Send next code and the car and gate buttons through the HackRF or a Flipper Zero (a signal's details, Transmit). Key recovery is not part of the app, apart from PSA's key search, which finds an undecrypted PSA remote's key in the background as desktop KAT does (Settings, SIGNAL / DETECTION). Imported FOB metadata is preserved.",fontSize=12.sp,color=Dim);Text("Long Range Remote RX",fontWeight=FontWeight.Bold)
             Text("Before leaving a receiver on site, use Leave site to verify a new SD event over MQTT. When you return, While you were away shows how many events reached your phone and whether any are still missing.",fontSize=12.sp,color=Dim)
             Text("Sessions use Android Keystore encryption. IQ recordings stay in app-private storage. When you enable Long Range Remote RX, the phone connects to your MQTT broker over TLS for receiver status and reception history.",fontSize=12.sp,color=Dim);Text("KAT source: BSD-3-Clause, © 2026 .kara. Embedded RTL-SDR control driver adapted from rtl-sdr-rs (MPL-2.0). Original license notices are included in the project and APK.",fontSize=11.sp,color=Dim)}}
         item{Frame("IQ RECORDINGS AND SIGNALS"){
@@ -1064,7 +1093,13 @@ internal fun captureChannel(c:Capture):String{
             Column(Modifier.fillMaxWidth().padding(18.dp),horizontalAlignment=Alignment.CenterHorizontally){
                 Text("Thank you",color=Cyan,fontFamily=FontFamily.Serif,fontStyle=androidx.compose.ui.text.font.FontStyle.Italic,fontSize=21.sp)
                 Text("Thank you, Kara, for supporting me in developing the Android app.",textAlign=androidx.compose.ui.text.style.TextAlign.Center,fontSize=13.sp)
-                Spacer(Modifier.height(6.dp));Text("AcidCooKie",color=Green,fontFamily=FontFamily.Serif,fontWeight=FontWeight.Bold,letterSpacing=1.sp)
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = { uriHandler.openUri("https://github.com/viruskrew") },
+                    border = androidx.compose.foundation.BorderStroke(1.dp, Green)
+                ) {
+                    Text("AcidCooKie", fontFamily = FontFamily.Monospace, color = Green)
+                }
             }
         }}
     }
@@ -1072,6 +1107,8 @@ internal fun captureChannel(c:Capture):String{
 
 @Composable private fun WhatsNew(close:()->Unit){
     AlertDialog(onDismissRequest=close,title={Text("What's new · ${BuildConfig.VERSION_NAME}")},text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)){
+        Text("Local preview · Flipper exports and app updates",color=Green,fontWeight=FontWeight.Bold)
+        Text("Choose an export folder and file name, compare USB and Bluetooth receptions, and check for official releases from Settings or About.")
         Text("1.43.0 · A Flipper's receive preset",color=Green,fontWeight=FontWeight.Bold)
         Text("Choose what a Flipper receives with, on the Flipper tab under the frequency or in Settings, FLIPPER ZERO: AM650, AM270 or AM101 for AM, FM238, FM476, F4, F3, F2, Honda1, FM12K or FM20K for FM, each labelled with the remotes it reads. A Ford or Jaguar Land Rover key needs F4. Over Bluetooth, KAT Pocket Remote 0.14 (in the companion folder) loads any of them on Unleashed and doctor-firmware; over USB, doctor-firmware's console takes them.")
         Text("Fixed",color=Cyan,fontWeight=FontWeight.Bold)

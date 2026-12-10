@@ -59,6 +59,7 @@ object Hub {
         if(vault!=null)return
         val v=Vault(context.applicationContext);vault=v
         library=SignalLibrary(context.applicationContext)
+        FlipperReports.init(context)
         startLoad({v.load().let { it.copy(captures=it.captures.map(Capture::identifyPrincetonPreview)) }.also{state->runCatching{library?.migrate(state.captures)}.onFailure{notice.value="Signal library could not be opened: "+it.message}}},v::keepAside)
     }
     /** Read the saved session on a worker thread: on the main thread, the Keystore's AES-GCM and up to 32 MB of
@@ -136,6 +137,7 @@ object Hub {
         }
         latestReception.value?.let{entry->runCatching{library?.record(entry,c)}.onFailure{notice.value="Signal not saved to library: "+it.message}}
         if(c.source=="Pocket BLE live" || c.source==RadioKind.FLIPPER.label) {
+            if(!offlineBusy.value) FlipperReports.accept(c)
             if(c.edgePreview==null) LedRecording.accept(c)
             lastFlipperBurst.value=LiveBurst(c.copy(id=latestReception.value?.id ?: c.id,repeats=latestReception.value?.repeats ?: c.repeats),android.os.SystemClock.elapsedRealtime())
             log("Flipper · "+captureSource(c)+" · "+c.protocol+" · "+(c.edgePreview?.let{"transition preview · ${it.peak} dBm"} ?: c.rfPeak?.let{"peak ${it.peakDbm} dBm"} ?: "${c.pulses.size} pulses"))

@@ -59,6 +59,18 @@ internal class SignalLibrary(context:Context):SQLiteOpenHelper(context,"signals.
         readableDatabase.rawQuery("SELECT body FROM receipts WHERE parent=? AND seq=?",arrayOf(parent,seq.toString())).use{rows->
             if(rows.moveToFirst())StateFormat.gson.fromJson(String(vault.open(rows.getBlob(0))),Reception::class.java) else null
         }
+    /** Read a waveform only when its saved export is selected for comparison. */
+    fun comparisonPulses(report:ReceptionReport):List<Pulse> {
+        val source=if(report.transport=="USB") "Flipper USB" else "Flipper BT"
+        return readableDatabase.rawQuery("SELECT body FROM receipts WHERE heard=?",arrayOf(report.time.toString())).use{rows->
+            while(rows.moveToNext()){
+                val event=StateFormat.gson.fromJson(String(vault.open(rows.getBlob(0))),Reception::class.java)
+                if(event.source==source && event.protocol==report.protocol && event.pulseCount==report.pulseCount)
+                    return@use event.pulses
+            }
+            emptyList()
+        }
+    }
     fun receptionPage(parent:String,before:Long):List<Pair<Long,Reception>> =
         readableDatabase.rawQuery("SELECT seq,body FROM receipts WHERE parent=? AND seq<? ORDER BY seq DESC LIMIT 11",
             arrayOf(parent,before.toString())).use{rows->buildList{
