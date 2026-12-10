@@ -107,7 +107,7 @@ internal object FlipperReports {
         val name=job.naming.name(job.report.transport,job.report.time,UUID.randomUUID().toString().take(8),ext)
         val downloads=job.folder.isBlank()
         val uri=if(downloads) {
-            check(Build.VERSION.SDK_INT>=29){"Choose a folder first"}
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) error("Choose a folder first")
             r.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI,ContentValues().apply{
                 put(MediaStore.MediaColumns.DISPLAY_NAME,name)
                 put(MediaStore.MediaColumns.MIME_TYPE,mime)
