@@ -32,6 +32,11 @@ object NativeDecoder {
         }.getOrNull()
     }
     fun reset(){if(available)nativeReset()}
+    /** Point the core at the app's key folder and load the user's recovered keys from it (KeeLoq,
+     * HiTag2, FAAC SLH and JLR), as desktop KAT loads them at startup. Returns a one-line status. */
+    fun setConfigDir(path:String):String=
+        if(!available)"" else runCatching{nativeSetConfigDir(path)}.getOrDefault("")
+    @JvmStatic private external fun nativeSetConfigDir(path:String):String
     /**
      * PSA's key search on a capture's [decode] (JSON), as desktop KAT's `autobf`: {"result":
      * "recovered" with the key's "decode", "not_found", "dropped" or "not_needed", "label": the

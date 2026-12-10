@@ -1,0 +1,61 @@
+package app.katmobile
+
+import com.google.gson.Gson
+import com.google.gson.JsonParser
+
+/**
+ * KAT's key recovery over JNI ([mobile_recover][NativeDecoder]): one background search at a time.
+ * The app starts a search with the frames of one remote, polls its progress, may cancel it, and
+ * takes the result when it is done. The recovered key is never returned — the core saves it to the
+ * key folder and the live keystore, and the app re-decodes the remote's captures from their pulses.
+ */
+object NativeRecover {
+    private val gson = Gson()
+
+    /** One captured press, as the core takes it: protocol and the decoded frame (hex). */
+    data class Frame(val protocol: String, val data: String, val extra: String?, val bits: Int)
+
+    /** What [start] returns: the running search's id, or a user-facing reason it could not start. */
+    data class Start(val id: Long?, val error: String?)
+
+    /** A running search's progress (0..=99 while running, 100 when done). */
+    data class Progress(val running: Boolean = false, val percent: Int = 0, val engine: String = "CPU", val cpu_from: Int = 0)
+
+    /** A finished search: "found" | "not_found" | "cancelled" | "error", a message, and whether the
+     * app should re-decode the remote's captures (a key was saved). */
+    data class Result(val status: String = "error", val message: String = "", val redecode: Boolean = false)
+
+    /**
+     * Start a recovery. [kind] is "hitag2", "keeloq", "jlr" or "faac"; [learning] is the KeeLoq
+     * learning type ("auto", "6", "7", "8"), ignored otherwise; [serial] (hex) is used for FAAC's
+     * message and seed file. [configDir] is the key folder.
+     */
+    fun start(kind: String, frames: List<Frame>, configDir: String, learning: String? = null, serial: String? = null): Start {
+        if (!NativeDecoder.available) return Start(null, "The native KAT core is not loaded")
+        val request = gson.toJson(mapOf(
+            "kind" to kind,
+            "learning" to learning,
+            "config_dir" to configDir,
+            "serial" to serial,
+            "frames" to frames,
+        ))
+        return runCatching {
+            val o = JsonParser.parseString(nativeStart(request)).asJsonObject
+            Start(o["id"]?.takeIf { it.isJsonPrimitive }?.asLong, o["error"]?.takeIf { it.isJsonPrimitive }?.asString)
+        }.getOrElse { Start(null, it.message ?: "The recovery could not start") }
+    }
+
+    fun progress(id: Long): Progress =
+        runCatching { gson.fromJson(nativeProgress(id), Progress::class.java) }.getOrDefault(Progress())
+
+    fun cancel(id: Long) { runCatching { nativeCancel(id) } }
+
+    /** The result once the search has finished (and the job is cleared); null while it runs. */
+    fun take(id: Long): Result? =
+        runCatching { nativeTake(id)?.let { gson.fromJson(it, Result::class.java) } }.getOrNull()
+
+    @JvmStatic private external fun nativeStart(request: String): String
+    @JvmStatic private external fun nativeProgress(id: Long): String
+    @JvmStatic private external fun nativeCancel(id: Long)
+    @JvmStatic private external fun nativeTake(id: Long): String?
+}

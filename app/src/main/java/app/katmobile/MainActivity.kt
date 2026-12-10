@@ -38,6 +38,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.*
 import java.io.File
@@ -557,6 +558,7 @@ class MainActivity:ComponentActivity(){
         // A frame can carry a button and counter but no serial (an Audi BCM2 key, Audi V3: the
         // car's key number, a MAC and a counter): say so, rather than hide what was read.
         if(c.serial.isNotBlank()||c.button.isNotBlank()||c.counter.isNotBlank())Text("Serial: ${c.serial.ifBlank{"none in this frame"}}\nButton: ${c.button.ifBlank{"-"}}\nCounter: ${c.counter.ifBlank{"-"}}",fontFamily=MeterFont,fontSize=12.sp)
+        RecoverKeySection(c,captures)
         if(c.source!="Pocket Bluetooth" && c.rfPeak==null && c.edgePreview==null){
         TransmitControls(c,!status.transmitting&&!offline,status.running&&status.radioKind==RadioKind.RTLSDR,::send)
         PulsePlot(c,Modifier.fillMaxWidth().height(110.dp))
@@ -1080,7 +1082,7 @@ internal fun captureChannel(c:Capture):String{
                 AboutAction("Website",Icons.Outlined.AccountCircle,Color(0xffc3a5ff),Modifier.weight(1f)){uriHandler.openUri("https://kat.karazajac.io/")}
                 AboutAction("GitHub",Icons.Outlined.Code,Color(0xffe7bc83),Modifier.weight(1f)){uriHandler.openUri("https://github.com/KaraZajac/KAT-Mobile")}
             }
-            Text("Receive core: KAT ${BuildConfig.KAT_CORE}\nRadios: HackRF (RX + TX) · RTL-SDR R820T/R820T2/R828D (RX only) · Flipper Zero (RX + TX, its command line)\nConnections: Android USB Host or Bluetooth with KAT Pocket Remote.",fontSize=12.sp,color=Dim);Text("${NativeDecoder.protocols.size} native KAT receive decoders, plus Nexus/TFA and Rubicson/Solight sensors. A format match does not confirm a manufacturer; not every physical model has been verified.",fontSize=12.sp,color=Dim);Text("KAT's receive core identifies each signal, and KAT's encoders send Replay, Send next code and the car and gate buttons through the HackRF or a Flipper Zero (a signal's details, Transmit). Key recovery is not part of the app, apart from PSA's key search, which finds an undecrypted PSA remote's key in the background as desktop KAT does (Settings, SIGNAL / DETECTION). Imported FOB metadata is preserved.",fontSize=12.sp,color=Dim);Text("Long Range Remote RX",fontWeight=FontWeight.Bold)
+            Text("Receive core: KAT ${BuildConfig.KAT_CORE}\nRadios: HackRF (RX + TX) · RTL-SDR R820T/R820T2/R828D (RX only) · Flipper Zero (RX + TX, its command line)\nConnections: Android USB Host or Bluetooth with KAT Pocket Remote.",fontSize=12.sp,color=Dim);Text("${NativeDecoder.protocols.size} native KAT receive decoders, plus Nexus/TFA and Rubicson/Solight sensors. A format match does not confirm a manufacturer; not every physical model has been verified.",fontSize=12.sp,color=Dim);Text("KAT's receive core identifies each signal, and KAT's encoders send Replay, Send next code and the car and gate buttons through the HackRF or a Flipper Zero (a signal's details, Transmit). Key recovery runs KAT's own engines on the phone, from a signal's details: HiTag2 (Fiat, Renault), KeeLoq magic-serial, Ford V1 (JLR) and FAAC SLH, from several presses of one remote — on the phone's GPU if it has one, else the CPU. PSA's key search still runs in the background (Settings, SIGNAL / DETECTION). Imported FOB metadata is preserved.",fontSize=12.sp,color=Dim);Text("Long Range Remote RX",fontWeight=FontWeight.Bold)
             Text("Before leaving a receiver on site, use Leave site to verify a new SD event over MQTT. When you return, While you were away shows how many events reached your phone and whether any are still missing.",fontSize=12.sp,color=Dim)
             Text("Sessions use Android Keystore encryption. IQ recordings stay in app-private storage. When you enable Long Range Remote RX, the phone connects to your MQTT broker over TLS for receiver status and reception history. Checking for updates asks GitHub (api.github.com) for the newest release, only when you check or turn on startup checks; nothing about you or your signals is sent.",fontSize=12.sp,color=Dim);Text("KAT source: BSD-3-Clause, © 2026 .kara. Embedded RTL-SDR control driver adapted from rtl-sdr-rs (MPL-2.0). Original license notices are included in the project and APK.",fontSize=11.sp,color=Dim)}}
         item{Frame("IQ RECORDINGS AND SIGNALS"){
@@ -1107,8 +1109,37 @@ internal fun captureChannel(c:Capture):String{
     }
 }
 
+/** "Recover key" in the signal details: KAT's engines run on the phone to find an unknown remote's
+ * key from several presses, as desktop KAT's signal menu does. One search at a time. */
+@Composable private fun RecoverKeySection(c:Capture,captures:List<Capture>){
+    val context=LocalContext.current
+    val running by KeyRecovery.running.collectAsStateWithLifecycle()
+    val offer=remember(c.id,captures,running){KeyRecovery.offer(c,captures)}
+    val mine=running?.captureIds?.contains(c.id)==true
+    when{
+        mine->running?.let{r->
+            Text("Recovering ${r.label.lowercase()} · ${r.serial}",color=Green,fontSize=12.sp)
+            LinearProgressIndicator(progress={r.percent/100f},modifier=Modifier.fillMaxWidth())
+            Text("${r.percent}%  ·  ${r.engine}"+(if(r.cpuFrom>0)"  ·  CPU from ${r.cpuFrom}%" else ""),color=Dim,fontSize=11.sp,fontFamily=MeterFont)
+            OutlinedButton(onClick={KeyRecovery.cancel()}){Text("Cancel recovery")}
+        }
+        offer is KeyRecovery.Offer.Ready->{
+            Button(onClick={KeyRecovery.start(context,offer.candidate)?.let{Hub.notice.value=it}},enabled=running==null){
+                Text("Recover ${offer.candidate.label.lowercase()}")
+            }
+            Text(KeyRecovery.hint(offer.candidate.kind),color=Dim,fontSize=11.sp)
+            if(running!=null)Text("Another key recovery is running.",color=Dim,fontSize=11.sp)
+        }
+        offer is KeyRecovery.Offer.NeedMore->
+            Text("Capture ${offer.need} presses of this remote to recover its ${offer.label.lowercase()} (${offer.have} so far).",color=Dim,fontSize=11.sp)
+        else->{}
+    }
+}
+
 @Composable private fun WhatsNew(close:()->Unit){
     AlertDialog(onDismissRequest=close,title={Text("What's new · ${BuildConfig.VERSION_NAME}")},text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)){
+        Text("Key recovery on the phone",color=Green,fontWeight=FontWeight.Bold)
+        Text("A signal's details now have Recover key, running KAT's own engines to find an unknown remote's key from several presses: HiTag2 (Fiat, Renault), KeeLoq magic-serial, Ford V1 (JLR) and FAAC SLH. It runs on the phone's GPU if it has one, else the CPU, in the background with a progress notification and Cancel. When a key is found the remote's captures decode with it, and the key is kept for next time. A JLR car key is never shown.")
         Text("1.44.1 · Hyundai trunk buttons",color=Green,fontWeight=FontWeight.Bold)
         Text("KAT 1.44.1's core: a Hyundai i40's Kia V5 remote sends 0x5 for its boot button, and Hyundai i30 Kia V2 remotes send 0x9. Both showed as Other; they are Trunk now, and TX Trunk sends them. Signal details show the button and counter of a remote that sends no serial, such as an Audi key of the BCM2 system (Audi V3).")
         Text("1.44.0 · App updates and Flipper exports",color=Green,fontWeight=FontWeight.Bold)

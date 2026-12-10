@@ -57,6 +57,8 @@ object Hub {
     }
     @Synchronized fun initialize(context:Context){
         if(vault!=null)return
+        // The core's key folder: where key recovery saves and reads the user's recovered keys.
+        runCatching{val dir=java.io.File(context.applicationContext.filesDir,"kat").apply{mkdirs()};log(NativeDecoder.setConfigDir(dir.absolutePath))}
         val v=Vault(context.applicationContext);vault=v
         library=SignalLibrary(context.applicationContext)
         FlipperReports.init(context)
@@ -92,6 +94,18 @@ object Hub {
     suspend fun awaitLoaded(){load?.join()}
     @Synchronized fun clearLog(){logs.value=emptyList()}
     @Synchronized fun log(text:String){logs.value=(logs.value+"${java.text.SimpleDateFormat("HH:mm:ss",java.util.Locale.US).format(java.util.Date())} $text").takeLast(200)}
+    /** Re-decode the captures in [ids] from their pulses after key recovery saved a key: the core's
+     * keystore now holds it, so they decode as a fresh reception would (a KeeLoq (Unknown) becomes
+     * KeeLoq (BF_…), a HiTag2 or JLR fob becomes sendable). Captures without pulses are left as they are. */
+    @Synchronized fun redecodeCaptures(ids:Set<String>){
+        if(ids.isEmpty())return
+        captures.value=captures.value.map{c->
+            if(c.id !in ids || c.pulses.isEmpty())c
+            else NativeDecoder.identify(c.pulses,c.frequency,c.modulation)?.takeIf{it.decode.isNotBlank()}
+                ?.let{rec->c.copy(protocol=rec.name.substringBefore(" + "),recognition=rec.evidence).withDecode(rec.decode)}?:c
+        }
+        persist()
+    }
     @Synchronized fun rememberPocketFrequency(hz:Long){settings.value=settings.value.copy(frequency=hz);persist()}
     @Synchronized fun configure(s:RadioSettings){check(!loading.value){"The saved session is still opening"};check(!status.value.running&&!offlineBusy.value){"Stop reception or analysis before changing settings"};s.validate();settings.value=s;persist()}
     @Synchronized fun add(c:Capture){

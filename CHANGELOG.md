@@ -2,6 +2,17 @@
 
 All notable changes to KAT Mobile are documented here.
 
+## [Unreleased]
+
+### Added
+
+- **Key recovery on the phone**, matching desktop KAT. From a signal's details, **Recover key** runs KAT's own engines to find an unknown remote's key from several captured presses of it:
+  - **HiTag2** (Fiat V1, Fiat V2, Renault V1, and other HITAG2 remotes) — the "Hitag2 Hell" attack, two presses;
+  - **KeeLoq** magic-serial remotes — two presses (a 2^32 search; type 8 opt-in);
+  - **Ford V1 (JLR)** keyless fobs — two presses (the car key is a vehicle secret and is never shown);
+  - **FAAC SLH** gate remotes — three or more presses (the 2^32 seed search).
+  - The search runs on the phone's GPU when it has one (Vulkan, through wgpu), else on every CPU core; the result is the same. It runs in a foreground service with a progress notification and a Cancel action, so a long search survives the app going to the background. When a key is found it is saved to the app's key folder and the remote's captures decode with it (a KeeLoq (Unknown) becomes KeeLoq (BF_…); a HiTag2, JLR or FAAC remote becomes sendable). Recovered keys are loaded again at startup.
+
 ## [1.44.1] - 2026-12-10
 
 Released with KAT 1.44.1, whose receive core it carries: Hyundai remotes' trunk buttons, as users read them from their own remotes.
