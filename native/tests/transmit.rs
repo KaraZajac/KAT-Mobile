@@ -110,6 +110,34 @@ fn the_car_menu_and_the_gate_menu_are_desktops() {
     assert!(plan(&request("next", Some(&locked), None)).is_err());
 }
 
+/// Hyundai's trunk codes, from desktop KAT's core (KAT issues #11 and #12): TX Trunk from a Lock press
+/// sends what the remotes send for their boot button, Kia V2's 0x9 and Kia V5's 0x5 (ProtoPirate's
+/// 3 and Flipper-ARF's 0x4 before), and "Send next code" of a trunk press says Trunk ("Other" before).
+#[test]
+fn hyundai_remotes_send_and_name_their_trunk() {
+    // A Kia V2 serial's top bit is 1, as in real remotes' (the frame's first bit sent is the sync).
+    for (protocol, bits, serial, trunk) in [("Kia V2", 53, 0x8123_4567u32, 0x9u8), ("Kia V5", 67, 0x0123_4567, 0x5)] {
+        let lock = Decode {
+            protocol: protocol.into(),
+            serial: Some(serial),
+            button: Some(1),
+            counter: Some(0x120),
+            crc_valid: true,
+            data: "0".into(),
+            bits,
+            encoder_capable: true,
+            extra: None,
+            key_search: false,
+            unchecked: false,
+        };
+        let p = plan(&request("button", Some(&lock), Some(4))).unwrap();
+        let sent = p.sent.expect("a rolling code's next frame");
+        assert_eq!((p.button, sent.button, sent.serial), (Some(trunk), Some(trunk), Some(serial)), "{protocol}");
+        let next = plan(&request("next", Some(&sent), None)).unwrap();
+        assert_eq!((next.button, next.button_label.as_deref()), (Some(trunk), Some("Trunk")), "{protocol}");
+    }
+}
+
 /// Every remote KAT can create with its embedded keys ("Add manually": KeeLoq manufacturers,
 /// Nice, CAME, FAAC, Security+, …) sends three presses; a rolling code's counter moves on each.
 #[test]
