@@ -30,7 +30,9 @@ pub mod gate_buttons;
 pub mod info;
 pub mod keeloq_common;
 mod keeloq;
-// Key recovery excluded from Android RX.
+pub mod keeloq_bf;
+/// What a long key search (HiTag2, KeeLoq) runs on, for its progress line.
+pub mod key_search;
 mod keeloq_barriers;
 pub use keeloq_barriers::is_keeloq_non_car;
 mod keeloq_generic;
@@ -91,7 +93,7 @@ mod fiat_v0;
 mod fiat_marelli;
 mod fiat_v1;
 mod hitag2;
-// Key recovery excluded from Android RX.
+pub mod hitag2_hell;
 pub mod hitag2_keys;
 pub mod remote_tags;
 mod scher_khan;
@@ -142,7 +144,7 @@ mod belkorn;
 mod beninca_arc;
 mod kinggates_stylo_4k;
 mod jarolift;
-mod faac_slh;
+pub mod faac_slh;
 // [gate-mods: G4 Security+ / Somfy]
 mod g4_common;
 mod secplus_v2;

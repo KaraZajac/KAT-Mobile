@@ -21,6 +21,16 @@ chrono = { version = "0.4", features = ["serde"] }
 tracing = "0.1"
 num-complex = "0.4"
 anyhow = "1"
+# GPU key recovery (cargo feature `gpu`, on by default): the compute backend KAT uses, over
+# wgpu (Vulkan on Android), shaders compiled in-process by naga. The CPU search is always the
+# fallback; build with --no-default-features for a wgpu-free core.
+wgpu = { version = "0.20", optional = true }
+pollster = { version = "0.3", optional = true }
+bytemuck = { version = "1", optional = true, features = ["derive"] }
+
+[features]
+default = ["gpu"]
+gpu = ["dep:wgpu", "dep:pollster", "dep:bytemuck"]
 
 [profile.release]
 opt-level = 3
