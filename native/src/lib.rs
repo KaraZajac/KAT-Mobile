@@ -5,7 +5,18 @@ mod gpu;
 mod protocols;
 mod keystore;
 mod storage {
-    pub fn resolve_config_dir()->Option<std::path::PathBuf>{None}
+    use std::path::PathBuf;
+    use std::sync::RwLock;
+    static CONFIG_DIR: RwLock<Option<PathBuf>> = RwLock::new(None);
+    /// The app's key folder, set once from Kotlin ([`crate::use_config_dir`]). The user's recovered
+    /// keys live here, as `~/.config/KAT/` holds them on the desktop; until it is set the core runs
+    /// on its embedded keys only, as before.
+    pub fn set_config_dir(dir: PathBuf) {
+        *CONFIG_DIR.write().unwrap_or_else(|e| e.into_inner()) = Some(dir);
+    }
+    pub fn resolve_config_dir() -> Option<PathBuf> {
+        CONFIG_DIR.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
 }
 mod radio {
     pub use demodulator::LevelDuration;
@@ -111,8 +122,42 @@ fn scan(durations:&[i32],frequency:u64,fm:bool,receive_path:bool,key_search:bool
 }
 
 pub mod mobile_tx;
+pub mod mobile_recover;
 
-use jni::{JNIEnv,objects::{JClass,JIntArray},sys::{jstring,jlong,jboolean}};
+use jni::{JNIEnv,objects::{JClass,JIntArray,JString},sys::{jstring,jlong,jboolean}};
+
+/// Point the core at the app's key folder and load the user's recovered keys from it — the KeeLoq
+/// magic-serial keys, HiTag2 keys, FAAC SLH seeds and JLR car keys that key recovery saves — as
+/// desktop KAT loads them at startup (`App::new`). The embedded keystore is in place first. Returns
+/// a one-line status (what was loaded) for the app's log.
+pub fn use_config_dir(dir: std::path::PathBuf) -> String {
+    // Ensure the embedded keystore is loaded before the user's keys (the shared registry does this
+    // once); a user key never shadows an embedded one, and decoders read the live keystore.
+    let _ = engine();
+    storage::set_config_dir(dir.clone());
+    let loaded: Vec<String> = [
+        keystore::load_user_keystore(&dir),
+        protocols::hitag2_keys::load(&dir),
+        keystore::load_faac_slh_seeds(&dir),
+        keystore::load_jlr_keys(&dir),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if loaded.is_empty() {
+        format!("Key folder {} (no saved keys yet)", dir.display())
+    } else {
+        loaded.join("; ")
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_katmobile_NativeDecoder_nativeSetConfigDir(mut env:JNIEnv,_class:JClass,dir:JString)->jstring{
+    let path:String=match env.get_string(&dir){Ok(s)=>s.into(),Err(_)=>return std::ptr::null_mut()};
+    let msg=std::panic::catch_unwind(||use_config_dir(std::path::PathBuf::from(path)))
+        .unwrap_or_else(|_|"Could not load the key folder".to_string());
+    env.new_string(msg).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut())
+}
 
 #[no_mangle]
 pub extern "system" fn Java_app_katmobile_NativeDecoder_nativeCatalog(env:JNIEnv,_class:JClass)->jstring{
