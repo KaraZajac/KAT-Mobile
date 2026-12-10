@@ -2,6 +2,22 @@
 
 All notable changes to KAT Mobile are documented here.
 
+## [1.44.1] - 2026-12-10
+
+Released with KAT 1.44.1, whose receive core it carries: Hyundai remotes' trunk buttons, as users read them from their own remotes.
+
+### Fixed
+
+- **Signal details of a remote that sends no serial.** The details showed serial, button and counter only when the frame had a serial, so an Audi key of the BCM2 system (Audi V3: the car's key number, a MAC and a counter, no serial) showed none of them. Its button and counter show now, with "Serial: none in this frame".
+
+### Fixed (KAT's core)
+
+- **Hyundai remotes' trunk button**, from desktop KAT ([#11](https://github.com/KaraZajac/KAT/issues/11), [#12](https://github.com/KaraZajac/KAT/issues/12) on KAT): a Hyundai i40's Kia V5 remote sends 0x5 for its boot button, and Hyundai i30 Kia V2 remotes send 0x9. Both showed as "Other"; they are named Trunk now, and **TX Trunk** sends them, where it sent codes no remote was seen sending (Kia V5 0x4, Kia V2 3). A capture of a trunk press keeps its own code.
+
+### Tests
+
+- Native: TX Trunk from a Lock press of each protocol sends the remote's code with the counter moved on, and "Send next code" of that press says Trunk.
+
 ## [1.44.0] - 2026-12-09
 
 Released with KAT 1.44.0, whose receive core it carries. Official app updates from GitHub, and a Flipper's receptions saved as files as they arrive, by AcidCooKie (@viruskrew, #11). This is the first version that can update itself: from 1.43.0 or older, install it once by hand.

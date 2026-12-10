@@ -554,7 +554,9 @@ class MainActivity:ComponentActivity(){
         if(c.edgePreview!=null) SavedEdgePreview(c.edgePreview) else if(c.rfPeak!=null) SavedRfPeak(c.rfPeak) else Text("${c.pulses.size} pulses · ${c.durationUs/1000.0} ms · ×${c.repeats}",fontFamily=MeterFont,fontSize=12.sp)
         if(c.recognition.isNotBlank())Text(c.recognition,color=Green,fontSize=12.sp)
         if(c.offsetHz?.isFinite()==true)Text("Receiver tuned to ${frequency(c.frequency)}",color=Dim,fontSize=12.sp)
-        if(c.serial.isNotBlank())Text("Serial: ${c.serial}\nButton: ${c.button}\nCounter: ${c.counter}",fontFamily=MeterFont,fontSize=12.sp)
+        // A frame can carry a button and counter but no serial (an Audi BCM2 key, Audi V3: the
+        // car's key number, a MAC and a counter): say so, rather than hide what was read.
+        if(c.serial.isNotBlank()||c.button.isNotBlank()||c.counter.isNotBlank())Text("Serial: ${c.serial.ifBlank{"none in this frame"}}\nButton: ${c.button.ifBlank{"-"}}\nCounter: ${c.counter.ifBlank{"-"}}",fontFamily=MeterFont,fontSize=12.sp)
         if(c.source!="Pocket Bluetooth" && c.rfPeak==null && c.edgePreview==null){
         TransmitControls(c,!status.transmitting&&!offline,status.running&&status.radioKind==RadioKind.RTLSDR,::send)
         PulsePlot(c,Modifier.fillMaxWidth().height(110.dp))
@@ -1107,6 +1109,8 @@ internal fun captureChannel(c:Capture):String{
 
 @Composable private fun WhatsNew(close:()->Unit){
     AlertDialog(onDismissRequest=close,title={Text("What's new · ${BuildConfig.VERSION_NAME}")},text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)){
+        Text("1.44.1 · Hyundai trunk buttons",color=Green,fontWeight=FontWeight.Bold)
+        Text("KAT 1.44.1's core: a Hyundai i40's Kia V5 remote sends 0x5 for its boot button, and Hyundai i30 Kia V2 remotes send 0x9. Both showed as Other; they are Trunk now, and TX Trunk sends them. Signal details show the button and counter of a remote that sends no serial, such as an Audi key of the BCM2 system (Audi V3).")
         Text("1.44.0 · App updates and Flipper exports",color=Green,fontWeight=FontWeight.Bold)
         Text("Check for official releases from About, Update, or Settings, APP UPDATES; turn on the check at startup there if you want it. KAT Mobile downloads the release's APK and checks its SHA-256, package, version and signing certificate before Android's installer opens. Auto-export saves a Flipper's known receptions as files, in a folder and with a name you choose, and Compare two receptions sets USB and Bluetooth side by side. By AcidCooKie.")
         Text("Fixed",color=Cyan,fontWeight=FontWeight.Bold)
