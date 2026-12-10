@@ -2,7 +2,9 @@
 
 All notable changes to KAT Mobile are documented here.
 
-## [Unreleased]
+## [1.45.0] - 2026-12-10
+
+Key recovery on the phone, matching desktop KAT: HiTag2, KeeLoq, Ford V1 (JLR) and FAAC SLH, on the phone's GPU or CPU. The receive core stays KAT 1.44.1's.
 
 ### Added
 
