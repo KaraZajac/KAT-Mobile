@@ -1118,20 +1118,20 @@ internal fun captureChannel(c:Capture):String{
     val mine=running?.captureIds?.contains(c.id)==true
     when{
         mine->running?.let{r->
-            Text("Recovering ${r.label.lowercase()} · ${r.serial}",color=Green,fontSize=12.sp)
+            Text("Recovering ${r.label} · ${r.serial}",color=Green,fontSize=12.sp)
             LinearProgressIndicator(progress={r.percent/100f},modifier=Modifier.fillMaxWidth())
             Text("${r.percent}%  ·  ${r.engine}"+(if(r.cpuFrom>0)"  ·  CPU from ${r.cpuFrom}%" else ""),color=Dim,fontSize=11.sp,fontFamily=MeterFont)
             OutlinedButton(onClick={KeyRecovery.cancel()}){Text("Cancel recovery")}
         }
         offer is KeyRecovery.Offer.Ready->{
             Button(onClick={KeyRecovery.start(context,offer.candidate)?.let{Hub.notice.value=it}},enabled=running==null){
-                Text("Recover ${offer.candidate.label.lowercase()}")
+                Text("Recover ${offer.candidate.label}")
             }
             Text(KeyRecovery.hint(offer.candidate.kind),color=Dim,fontSize=11.sp)
             if(running!=null)Text("Another key recovery is running.",color=Dim,fontSize=11.sp)
         }
         offer is KeyRecovery.Offer.NeedMore->
-            Text("Capture ${offer.need} presses of this remote to recover its ${offer.label.lowercase()} (${offer.have} so far).",color=Dim,fontSize=11.sp)
+            Text("Capture ${offer.need} presses of this remote to recover its ${offer.label} (${offer.have} so far).",color=Dim,fontSize=11.sp)
         else->{}
     }
 }

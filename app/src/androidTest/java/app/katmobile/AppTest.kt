@@ -248,6 +248,28 @@ class AppTest {
         val button=NativeTx.plan(Hub.captures.value.single{it.id==remote.id},"button",actions.buttons.first().code)
         assertEquals(actions.buttons.first().code,button.button)
     }
+    /** On the device: the GPU-enabled native core loads, and the "Recover key" offer follows the
+     * remote — one unknown KeeLoq press asks for more, two offer the search over both captures, and
+     * a remote whose key is known is not offered. (The search itself, a 2^32 sweep, is not run.) */
+    @Test fun recoverKeyOfferFollowsTheRemoteOnDevice(){
+        assertTrue("the native core (with the GPU backend) must load",NativeDecoder.available)
+        fun unknownKeeloq(id:String,data:String,button:Int)=Capture(id=id,protocol="KeeLoq (Unknown)",frequency=433_920_000,modulation="AM",source="Test")
+            .withDecode("""{"protocol":"KeeLoq (Unknown)","serial":2655750,"button":$button,"data":"$data","bits":64,"crc_valid":false,"encoder_capable":false}""")
+        val p1=unknownKeeloq("kr1","DF7BFFA867C11404",2)
+        val p2=unknownKeeloq("kr2","08733BB167C11402",4)
+        // One press: not enough — the details ask for another.
+        assertTrue(KeyRecovery.offer(p1,listOf(p1)) is KeyRecovery.Offer.NeedMore)
+        // Two distinct presses of the same remote: the search is offered over both captures.
+        val offer=KeyRecovery.offer(p1,listOf(p1,p2))
+        assertTrue("$offer",offer is KeyRecovery.Offer.Ready)
+        offer as KeyRecovery.Offer.Ready
+        assertEquals("keeloq",offer.candidate.kind)
+        assertEquals(setOf("kr1","kr2"),offer.candidate.captureIds)
+        assertEquals(2,offer.candidate.frames.size)
+        // A remote whose key is known (encoder-capable) is not offered.
+        val known=Capture(protocol="KeeLoq",frequency=433_920_000,source="Test").withDecode(doorhan)
+        assertTrue(KeyRecovery.offer(known,listOf(known)) is KeyRecovery.Offer.None)
+    }
     @Test fun transmitControlsFollowTheRemoteAndNeedAHackRf(){
         val gate=Capture(protocol="KeeLoq",frequency=433_920_000,modulation="AM",source="Test",pulses=listOf(Pulse(true,400),Pulse(false,800))).withDecode(doorhan)
         compose.runOnIdle{Hub.importCapture(gate)}
