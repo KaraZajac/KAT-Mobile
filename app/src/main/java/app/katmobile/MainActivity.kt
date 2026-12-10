@@ -1107,8 +1107,10 @@ internal fun captureChannel(c:Capture):String{
 
 @Composable private fun WhatsNew(close:()->Unit){
     AlertDialog(onDismissRequest=close,title={Text("What's new · ${BuildConfig.VERSION_NAME}")},text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)){
-        Text("Local preview · Flipper exports and app updates",color=Green,fontWeight=FontWeight.Bold)
-        Text("Choose an export folder and file name, compare USB and Bluetooth receptions, and check for official releases from Settings or About.")
+        Text("1.44.0 · App updates and Flipper exports",color=Green,fontWeight=FontWeight.Bold)
+        Text("Check for official releases from About, Update, or Settings, APP UPDATES; turn on the check at startup there if you want it. KAT Mobile downloads the release's APK and checks its SHA-256, package, version and signing certificate before Android's installer opens. Auto-export saves a Flipper's known receptions as files, in a folder and with a name you choose, and Compare two receptions sets USB and Bluetooth side by side. By AcidCooKie.")
+        Text("Fixed",color=Cyan,fontWeight=FontWeight.Bold)
+        Text("Renault V1 (KAT 1.44.0's core) reads both long frames of a press: the second was lost when the first ended in a 1 bit.")
         Text("1.43.0 · A Flipper's receive preset",color=Green,fontWeight=FontWeight.Bold)
         Text("Choose what a Flipper receives with, on the Flipper tab under the frequency or in Settings, FLIPPER ZERO: AM650, AM270 or AM101 for AM, FM238, FM476, F4, F3, F2, Honda1, FM12K or FM20K for FM, each labelled with the remotes it reads. A Ford or Jaguar Land Rover key needs F4. Over Bluetooth, KAT Pocket Remote 0.14 (in the companion folder) loads any of them on Unleashed and doctor-firmware; over USB, doctor-firmware's console takes them.")
         Text("Fixed",color=Cyan,fontWeight=FontWeight.Bold)

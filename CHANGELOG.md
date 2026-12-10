@@ -2,9 +2,9 @@
 
 All notable changes to KAT Mobile are documented here.
 
-## [Unreleased]
+## [1.44.0] - 2026-12-09
 
-Official app updates from GitHub, and a Flipper's receptions saved as files as they arrive, by AcidCooKie (@viruskrew, #11).
+Released with KAT 1.44.0, whose receive core it carries. Official app updates from GitHub, and a Flipper's receptions saved as files as they arrive, by AcidCooKie (@viruskrew, #11). This is the first version that can update itself: from 1.43.0 or older, install it once by hand.
 
 ### Added
 
@@ -15,6 +15,15 @@ Official app updates from GitHub, and a Flipper's receptions saved as files as t
 ### Changed
 
 - With **Keep connected RX running in background** on, closing the app while a Flipper receives leaves reception to its notification (**Stop RX** there ends it), the app opens on the Flipper tab when it comes back, and turning the phone no longer drops a Bluetooth link that waits for reception to start.
+
+### Fixed (KAT's core)
+
+- **Renault V1 reads both long frames of a press**, from desktop KAT 1.44.0. A frame is reported one pulse after it ends; when it ends in a 1 bit, that pulse is the next frame's header, and the reset after the report threw the header away, so the second frame was lost. KAT-Recordings' 2010 Renault Symbol recording reads 18 frames instead of 15.
+
+### Tests
+
+- On a Pixel 6 emulator (API 34): the instrumentation tests (44 with the new **FlipperReportDeviceTest**, a test export through MediaStore to Download/KAT-Flipper: a known protocol's JSON report, and the LED frame cut out of a noisy USB burst as a RAW .sub). And the updater end to end: a build labelled 1.42.0 found 1.43.0 on GitHub, downloaded and checked it, and Android's installer updated an installed official 1.42.3 in place; its first-install date and its data files were unchanged, and it opened on its saved session. AcidCooKie tested the export with a real Flipper on a Samsung phone, over USB and Bluetooth.
+- Native 58, JVM 101, lint without errors.
 
 ## [1.43.0] - 2026-12-09
 
