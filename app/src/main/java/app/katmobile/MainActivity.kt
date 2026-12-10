@@ -1072,6 +1072,10 @@ internal fun captureChannel(c:Capture):String{
 
 @Composable private fun WhatsNew(close:()->Unit){
     AlertDialog(onDismissRequest=close,title={Text("What's new · ${BuildConfig.VERSION_NAME}")},text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)){
+        Text("1.43.0 · A Flipper's receive preset",color=Green,fontWeight=FontWeight.Bold)
+        Text("Choose what a Flipper receives with, on the Flipper tab under the frequency or in Settings, FLIPPER ZERO: AM650, AM270 or AM101 for AM, FM238, FM476, F4, F3, F2, Honda1, FM12K or FM20K for FM, each labelled with the remotes it reads. A Ford or Jaguar Land Rover key needs F4. Over Bluetooth, KAT Pocket Remote 0.14 (in the companion folder) loads any of them on Unleashed and doctor-firmware; over USB, doctor-firmware's console takes them.")
+        Text("Fixed",color=Cyan,fontWeight=FontWeight.Bold)
+        Text("A fast PSA remote, such as a 2016 Peugeot 208 or a Citroën key, received through a Flipper never reached the key search: it does now, over USB and Bluetooth. Send next code names a PSA remote's button as the remote numbers it, and from a held press sends a new press.")
         Text("1.42.3 · Flipper RX with the phone locked",color=Green,fontWeight=FontWeight.Bold)
         Text("Start RX with a Flipper on USB or Bluetooth, then lock the phone or switch apps: receptions keep arriving in Signals. Over Bluetooth an ongoing notification shows it, with Stop RX. Settings, FLIPPER ZERO: Keep connected RX running in background (on by default), Notify on background reception and Detection vibration. By AcidCooKie.")
         Text("1.42.2 · PSA key search",color=Green,fontWeight=FontWeight.Bold)

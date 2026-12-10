@@ -2,9 +2,9 @@
 
 All notable changes to KAT Mobile are documented here.
 
-## [Unreleased]
+## [1.43.0] - 2026-12-09
 
-A Flipper receives with the preset you choose. A remote is read only with a preset near its own modulation, and a tester's Jaguar Land Rover key, a 2-FSK remote at ±14 kHz, was not read in Dual RX: its FM radio always used FM238 (±2.4 kHz).
+Released with KAT 1.43.0, whose receive core it carries. A Flipper receives with the preset you choose. A remote is read only with a preset near its own modulation, and a tester's Jaguar Land Rover key, a 2-FSK remote at ±14 kHz, was not read in Dual RX: its FM radio always used FM238 (±2.4 kHz).
 
 ### Added
 
