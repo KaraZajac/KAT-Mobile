@@ -118,6 +118,11 @@ public final class BleLink implements RpcPipe.Transport {
     public void configurePreview(int threshold, boolean pairedLed)throws Exception {
         synchronized(commandLock) { exchangeRemoteCommand(pairedLed?'A':'V',new byte[]{(byte)threshold}); }
     }
+    /** The preset a receiver starts with (Remote 0.14+, native/src/mobile_ble.rs `C`); sent before 'R', 'D' or 'E'. */
+    public void remotePreset(byte[] payload)throws Exception {
+        if(payload.length!=100) throw new IllegalArgumentException("Preset request of "+payload.length+" bytes");
+        synchronized(commandLock) { exchangeRemoteCommand('C',payload); }
+    }
     public byte[] remoteTune(long hz)throws Exception {
         synchronized(commandLock) { return exchangeRemoteCommand('F',Wire.le(hz)); }
     }

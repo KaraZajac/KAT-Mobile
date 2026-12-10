@@ -28,7 +28,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use jni::objects::{JByteArray, JClass, JIntArray};
+use jni::objects::{JByteArray, JClass, JIntArray, JString};
 use jni::sys::{jboolean, jdouble, jint, jlong, jstring};
 use jni::JNIEnv;
 use serde::Serialize;
@@ -96,10 +96,12 @@ impl BleStream {
         let found: Arc<Mutex<Vec<Capture>>> = Arc::default();
         let sink = Arc::clone(&found);
         let rf = if fm { RfModulation::FM } else { RfModulation::AM };
+        // Frames only PSA's key search can confirm are cut out too, as over USB
+        // (`mobile_flipper.rs`); the app drops them when its key search is off.
         let stream = RxStream::new(
             frequency,
             rf,
-            false,
+            true,
             SESSION.fetch_add(1, Ordering::Relaxed),
             Box::new(move |c| sink.lock().unwrap_or_else(|e| e.into_inner()).push(c)),
         );
@@ -239,6 +241,88 @@ pub fn ble_transmission(pulses: &[i32], frequency: u32, fsk_deviation_hz: Option
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+// ---- receive presets ------------------------------------------------------------------------
+//
+// `C` (Remote 0.14+, `H` reply byte 16 bit 1): the preset a receiver starts with. The role (0 the
+// only receiver, or Dual RX's AM one; 1 Dual RX's FM one), the preset (0 AM650, 1 FM238, 2 FM476,
+// 3 the register image that follows, 4 AM270: the firmware's own tables by name, as `Z` names
+// them), the image's length, the image, and at [RX_NAME_AT] the preset's name for the Flipper's
+// screen. Sent before `R`, `D` or `E`; without it a receiver starts with AM650 or FM238, as 0.13's do.
+
+/// Where a `C` payload's register image starts.
+pub const RX_IMAGE: usize = 3;
+/// Where a `C` payload's preset name starts, and its longest.
+pub const RX_NAME_AT: usize = 94;
+pub const RX_NAME_MAX: usize = 6;
+
+/// The presets a Flipper receives with, by KAT's name: AM (OOK) ones, then FM (2-FSK) ones, the
+/// default first in each. FM14K is F4's register image under doctor-firmware's name, so it is not
+/// offered twice.
+pub const RX_PRESETS_AM: &[&str] = &["AM650", "AM270", "AM101"];
+pub const RX_PRESETS_FM: &[&str] = &["FM238", "FM476", "F4", "F3", "F2", "Honda1", "FM12K", "FM20K"];
+
+fn rx_preset_def(name: &str) -> Result<&'static crate::radio::preset::PresetDef, String> {
+    crate::radio::preset::ALL_PRESETS
+        .iter()
+        .copied()
+        .find(|d| d.name.eq_ignore_ascii_case(name))
+        .ok_or_else(|| format!("KAT has no receive preset named {name}"))
+}
+
+/// Whether the preset `name` receives 2-FSK (KAT's FM).
+pub fn rx_preset_is_fm(name: &str) -> Result<bool, String> {
+    Ok(rx_preset_def(name)?.modulation().is_fsk())
+}
+
+/// The `C` payload that has receiver `role` start with the preset `name` ("AM650", "F4", …).
+pub fn ble_rx_preset(role: u8, name: &str) -> Result<Vec<u8>, String> {
+    if role > 1 {
+        return Err(format!("a Remote has receivers 0 and 1, not {role}"));
+    }
+    let def = rx_preset_def(name)?;
+    let mut p = vec![0u8; PACKET];
+    p[0] = role;
+    p[1] = match def.name {
+        "AM650" => 0,
+        "FM238" => 1,
+        "FM476" => 2,
+        "AM270" => 4,
+        _ => 3,
+    };
+    if p[1] == 3 {
+        let image = def.registers;
+        if !(10..=RX_NAME_AT - RX_IMAGE).contains(&image.len()) {
+            return Err(format!("{}'s {}-byte register image does not fit a Bluetooth packet", def.name, image.len()));
+        }
+        p[2] = image.len() as u8;
+        p[RX_IMAGE..RX_IMAGE + image.len()].copy_from_slice(image);
+    }
+    let label = def.name.as_bytes();
+    let n = label.len().min(RX_NAME_MAX);
+    p[RX_NAME_AT..RX_NAME_AT + n].copy_from_slice(&label[..n]);
+    Ok(p)
+}
+
+/// Receiver `role`'s `C` payload for the preset `name`: `{"packet": hex, "fm": bool}`, or
+/// `{"error": "…"}`.
+#[no_mangle]
+pub extern "system" fn Java_app_katmobile_NativeBleStream_nativeRxPreset(
+    mut env: JNIEnv,
+    _class: JClass,
+    role: jint,
+    name: JString,
+) -> jstring {
+    let name: Result<String, String> = env.get_string(&name).map(String::from).map_err(|e| e.to_string());
+    let out = name
+        .and_then(|name| {
+            let role = u8::try_from(role).map_err(|_| format!("no receiver {role}"))?;
+            guarded(|| Ok((ble_rx_preset(role, &name)?, rx_preset_is_fm(&name)?)))
+        })
+        .map(|(packet, fm)| serde_json::json!({ "packet": hex(&packet), "fm": fm }))
+        .unwrap_or_else(|e| serde_json::json!({ "error": e }));
+    jstr(&mut env, &out.to_string())
 }
 
 /// `pulses` as the Remote's packets: `{"uploads": [hex, …], "play": hex, "air_us": n, "words": n}`,

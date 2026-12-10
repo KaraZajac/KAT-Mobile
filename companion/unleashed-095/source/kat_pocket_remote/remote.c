@@ -76,7 +76,12 @@ typedef struct {
     // Bluetooth transmit: the transmission KAT Mobile uploaded ('Y'), played by 'Z'.
     KatTx tx;
     uint32_t tx_hz;
+    const char* tx_name; // the transmit preset, for the screen
     uint8_t tx_preset[KAT_TX_PRESET_MAX];
+    // Receive presets ('C'): 0 the only receiver or Dual RX's AM one, 1 Dual RX's FM one.
+    uint8_t rx_preset[KAT_RX_ROLES];
+    uint8_t rx_image[KAT_RX_ROLES][KAT_RX_IMAGE_MAX];
+    char rx_name[KAT_RX_ROLES][KAT_RX_NAME_MAX+1];
 } Remote;
 
 static const FuriHalBleProfileTemplate profile_template;
@@ -110,7 +115,7 @@ static uint16_t incoming(SerialServiceEvent event,void* ctx) {
             r->input_frame[r->input_size++]=byte;
             if(r->input_size<4) continue;
             uint8_t cmd=r->input_frame[3];
-            size_t needed=(cmd=='L'||cmd=='q'||cmd=='Y'||cmd=='Z')?104:(cmd=='F')?8:(cmd=='T'||cmd=='G')?6:(cmd=='V'||cmd=='A')?5:4;
+            size_t needed=(cmd=='L'||cmd=='q'||cmd=='Y'||cmd=='Z'||cmd=='C')?104:(cmd=='F')?8:(cmd=='T'||cmd=='G')?6:(cmd=='V'||cmd=='A')?5:4;
             if(r->input_size==needed) {
                 Request request={.cmd=cmd};
                 if(needed>4) memcpy(request.frame,r->input_frame+4,needed-4);
@@ -243,6 +248,36 @@ static void edge(bool high,uint32_t us,void* ctx) {
 static void edge_fm(bool high,uint32_t us,void* ctx) {
     kat_stream_capture(&((Remote*)ctx)->stream[1],high,us);
 }
+// A receiver's preset ('C'), by role: the firmware's own table, or the image KAT Mobile sent.
+static void load_rx_preset(Remote* r,const SubGhzDevice* dev,unsigned role) {
+    static const FuriHalSubGhzPreset named[KAT_RX_PRESETS]={FuriHalSubGhzPresetOok650Async,
+        FuriHalSubGhzPreset2FSKDev238Async,FuriHalSubGhzPreset2FSKDev476Async,FuriHalSubGhzPresetCustom,
+        FuriHalSubGhzPresetOok270Async};
+    uint8_t preset=r->rx_preset[role];
+    subghz_devices_load_preset(dev,named[preset],preset==3?r->rx_image[role]:NULL);
+}
+static const char* rx_preset_name(const Remote* r,unsigned role) {
+    static const char* const names[KAT_RX_PRESETS]={"AM650","FM238","FM476","Custom","AM270"};
+    return r->rx_name[role][0]?r->rx_name[role]:names[r->rx_preset[role]];
+}
+// Every Bluetooth session starts with AM650 and FM238, as 0.13 did, until KAT Mobile sends 'C': at
+// startup, on 'T' and wherever a session ends, so a phone that sends no 'C' never gets another
+// phone's presets.
+static void rx_presets_default(Remote* r) {
+    r->rx_preset[0]=0;
+    r->rx_preset[1]=1;
+    r->rx_name[0][0]=r->rx_name[1][0]='\0';
+}
+// 'C': the preset a receiver starts with (kat_stream.h). Status: 1 a bad preset, 2 while receiving.
+static uint8_t rx_preset_set(Remote* r,const uint8_t* p) {
+    if(!kat_rx_preset_ok(p)) return 1;
+    if(atomic_load(&r->receiving) || atomic_load(&r->dual) || atomic_load(&r->transmitting)) return 2;
+    unsigned role=p[0];
+    r->rx_preset[role]=p[1];
+    if(p[1]==3) memcpy(r->rx_image[role],p+KAT_RX_IMAGE,p[2]);
+    kat_rx_preset_name(p,r->rx_name[role]);
+    return 0;
+}
 static void rx(Remote* r,bool enable) {
     if(enable==atomic_load(&r->receiving)) return;
     if(enable) {
@@ -295,8 +330,12 @@ static bool send_led(Remote* r,const uint16_t* frame) {
     bool resume=atomic_load(&r->receiving);
     rx(r,false);
     r->tx_hz=LED_TX_HZ;
+    r->tx_name="AM650";
     atomic_store(&r->transmitting,true);
     view_port_update(r->view);
+    // The LED remote is on-off keyed: AM650 whatever receive preset ('C') the radio holds.
+    subghz_devices_idle(r->radio);
+    subghz_devices_load_preset(r->radio,FuriHalSubGhzPresetOok650Async,NULL);
     subghz_devices_set_frequency(r->radio,LED_TX_HZ);
     r->tx_index=0;
     bool ok=subghz_devices_start_async_tx(r->radio,led_pulse,r);
@@ -306,8 +345,9 @@ static bool send_led(Remote* r,const uint16_t* frame) {
             furi_delay_ms(5);
         ok=subghz_devices_is_async_complete_tx(r->radio);
         subghz_devices_stop_async_tx(r->radio);
-        subghz_devices_idle(r->radio);
     }
+    subghz_devices_idle(r->radio);
+    load_rx_preset(r,r->radio,0);
     atomic_store(&r->rx_hz,subghz_devices_set_frequency(r->radio,r->requested_hz));
     atomic_store(&r->transmitting,false);
     rx(r,resume);
@@ -344,7 +384,7 @@ static uint8_t dual_start(Remote* r,unsigned mode) {
         const SubGhzDevice* dev=i?r->radio:r->internal;
         bool am=(mode==1)==(i==1);
         subghz_devices_idle(dev);
-        subghz_devices_load_preset(dev,am?FuriHalSubGhzPresetOok650Async:FuriHalSubGhzPreset2FSKDev238Async,NULL);
+        load_rx_preset(r,dev,am?0:1);
         subghz_devices_set_frequency(dev,r->requested_hz);
         subghz_devices_flush_rx(dev);
         if(am) subghz_devices_start_async_rx(dev,edge,r);
@@ -446,6 +486,8 @@ static uint8_t tx_play(Remote* r,const uint8_t* p) {
     bool resume=atomic_load(&r->receiving);
     if(dual) dual_stop(r); else rx(r,false);
     r->tx_hz=hz;
+    static const char* const tx_names[]={"AM650","FM238","FM476","Custom"};
+    r->tx_name=tx_names[preset];
     atomic_store(&r->transmitting,true);
     view_port_update(r->view);
     static const FuriHalSubGhzPreset named[]={FuriHalSubGhzPresetOok650Async,
@@ -467,7 +509,7 @@ static uint8_t tx_play(Remote* r,const uint8_t* p) {
         subghz_devices_stop_async_tx(r->radio);
     }
     subghz_devices_idle(r->radio);
-    subghz_devices_load_preset(r->radio,FuriHalSubGhzPresetOok650Async,NULL);
+    load_rx_preset(r,r->radio,0);
     atomic_store(&r->rx_hz,subghz_devices_set_frequency(r->radio,r->requested_hz));
     atomic_store(&r->transmitting,false);
     tx_release(r);
@@ -496,10 +538,14 @@ static void handle(Remote* r,const Request* request) {
         else {
             r->squelch=squelch;
             r->stream_wanted=p[1]&1;
+            // A session starts here (before its 'C'), also one that follows another within the
+            // idle watchdog's 5 s.
+            rx_presets_default(r);
         }
     }
     else if(cmd=='Y') status=tx_upload(r,(const uint8_t*)request->frame);
     else if(cmd=='Z') status=tx_play(r,(const uint8_t*)request->frame);
+    else if(cmd=='C') status=rx_preset_set(r,(const uint8_t*)request->frame);
     else if(cmd=='D' || cmd=='E') status=dual_start(r,cmd=='D'?1:2);
     else if(cmd=='J' || cmd=='K') { if(!atomic_load(&r->dual)) status=2; }
     else if(atomic_load(&r->dual) && cmd!='H' && cmd!='S' && cmd!='X') status=2;
@@ -514,11 +560,20 @@ static void handle(Remote* r,const Request* request) {
             r->collecting=false; r->pending=false;
         }
     } else if(cmd=='B' && r->led_delivered) { /* measured LED snapshot */ } else if(cmd=='W') { /* preview delivery below */ }
-    else if(cmd=='R') rx(r,true);
+    else if(cmd=='R') {
+        // The receiver's preset ('C') before each start: Dual RX and transmitting load others.
+        if(!atomic_load(&r->receiving)) {
+            subghz_devices_idle(r->radio);
+            load_rx_preset(r,r->radio,0);
+            atomic_store(&r->rx_hz,subghz_devices_set_frequency(r->radio,r->requested_hz));
+        }
+        rx(r,true);
+    }
     else if(cmd=='S'||cmd=='X') {
         dual_stop(r); rx(r,false);
         if(cmd=='X') {
             r->stream_wanted=false;
+            rx_presets_default(r);
             tx_release(r);
         }
     }
@@ -560,7 +615,7 @@ static void handle(Remote* r,const Request* request) {
         memcpy(reply+10,"KATS",4);
         reply[14]=1;
         reply[15]=KAT_STREAM_REPLY_WORDS;
-        reply[16]=1; // plays uploaded transmissions ('Y', 'Z')
+        reply[16]=1|2; // plays uploaded transmissions ('Y', 'Z'); takes receive presets ('C')
     }
     if(atomic_load(&r->dual)) reply[5]|=1;
     if((cmd=='D' || cmd=='E') && !status) reply[5]|=0x08; /* dual LED snapshots */
@@ -664,7 +719,7 @@ static void draw(Canvas* c,void* ctx) {
             canvas_draw_str(c,3,62,"< Credits");
         } else {
             canvas_draw_icon(c,3,18,&I_cookie_small);
-            canvas_draw_str(c,24,27,"[ REMOTE v0.13 ]");
+            canvas_draw_str(c,24,27,"[ REMOTE v0.14 ]");
             canvas_draw_str(c,24,38,"Coded by CooKie");
             canvas_draw_str(c,3,49,"Thanks to Kara Zajac");
             canvas_draw_str(c,3,62,"Back");
@@ -690,10 +745,14 @@ static void draw(Canvas* c,void* ctx) {
     canvas_set_font(c,FontPrimary);
     canvas_draw_str_aligned(c,64,32,AlignCenter,AlignBottom,state);
     canvas_set_font(c,FontSecondary);
-    uint32_t khz=((atomic_load(&r->transmitting)?r->tx_hz:atomic_load(&r->rx_hz))+500)/1000;
+    bool sending=atomic_load(&r->transmitting);
+    uint32_t khz=((sending?r->tx_hz:atomic_load(&r->rx_hz))+500)/1000;
     char channel[32];
-    snprintf(channel,sizeof(channel),"%s  |  %lu.%03lu MHz  |  AM",r->external?"EXT":"INT",(unsigned long)(khz/1000),(unsigned long)(khz%1000));
-    if(atomic_load(&r->dual)) snprintf(channel,sizeof(channel),"%s",atomic_load(&r->dual)==1?"INT FM  |  EXT AM":"INT AM  |  EXT FM");
+    snprintf(channel,sizeof(channel),"%s | %lu.%03lu MHz | %s",r->external?"EXT":"INT",(unsigned long)(khz/1000),(unsigned long)(khz%1000),
+        sending?(r->tx_name?r->tx_name:"AM650"):rx_preset_name(r,0));
+    // Dual RX mode 1 puts the AM receiver on the external module, mode 2 on the built-in radio.
+    unsigned dual=atomic_load(&r->dual);
+    if(dual) snprintf(channel,sizeof(channel),"INT %s | EXT %s",rx_preset_name(r,dual==1?1:0),rx_preset_name(r,dual==1?0:1));
     canvas_draw_str_aligned(c,64,46,AlignCenter,AlignBottom,channel);
     canvas_draw_line(c,1,51,126,51);
     canvas_draw_str(c,1,62,"< About  > Wi-Fi");
@@ -727,6 +786,7 @@ int32_t kat_pocket_remote_app(void* arg) {
     subghz_devices_reset(r->radio);
     subghz_devices_idle(r->radio);
     subghz_devices_load_preset(r->radio,FuriHalSubGhzPresetOok650Async,NULL);
+    rx_presets_default(r);
     r->requested_hz=HZ;
     atomic_store(&r->rx_hz,subghz_devices_set_frequency(r->radio,HZ));
     BtSettings settings;
@@ -756,6 +816,7 @@ int32_t kat_pocket_remote_app(void* arg) {
                 dual_stop(r);
                 rx(r,false);
                 r->stream_wanted=false;
+                rx_presets_default(r);
                 const SubGhzDevice* previous=r->radio;
                 r->radio=r->internal;
                 bool powered=power_is_otg_enabled(power);
@@ -793,6 +854,7 @@ int32_t kat_pocket_remote_app(void* arg) {
             } else if(k==InputKeyOk && atomic_load(&r->ready)) {
                 dual_stop(r); rx(r,false);
                 r->stream_wanted=false;
+                rx_presets_default(r);
                 atomic_store(&r->ready,false);
                 bt_disconnect(r->bt);
             }
@@ -815,6 +877,7 @@ int32_t kat_pocket_remote_app(void* arg) {
         if(atomic_load(&r->ready) && furi_get_tick()-r->last_poll>5000) {
             dual_stop(r); rx(r,false); atomic_store(&r->ready,false); view_port_update(r->view);
             r->stream_wanted=false;
+            rx_presets_default(r);
             tx_release(r);
         }
     }

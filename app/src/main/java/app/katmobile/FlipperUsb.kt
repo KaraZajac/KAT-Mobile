@@ -164,10 +164,16 @@ internal object NativeFlipper {
     data class Pump(val bursts:List<Burst> = emptyList(),val pulse_count:Int=0,val error:String?=null,val closed:Boolean=false)
     /** The radios a session uses (0 the built-in CC1101, 1 an external module), a line on them, and a probe's lines (desktop KAT's `:flipper`). */
     data class Radio(val external_found:Boolean?=null,val rx:Int=0,val tx:Int=0,val summary:String="",val report:List<String> = emptyList())
+    /** How `rx_raw` receives: the preset it was given (null: the firmware's own AM), whether that is 2-FSK, and why the preset asked for is not in use. */
+    data class RxStart(val preset:String?=null,val fm:Boolean=false,val notice:String?=null)
 
     class Session internal constructor(private val handle:Long):AutoCloseable {
-        /** `subghz rx_raw` at [frequency]; the Flipper's refusal, in words, as the exception. */
-        fun startRx(frequency:Long){val e=nativeStartRx(handle,frequency);if(e.isNotEmpty())error(e)}
+        /** `subghz rx_raw` at [frequency] with [preset] (doctor-firmware's; the others receive with their own AM, and [RxStart.notice] says so for an FM preset); the Flipper's refusal, in words, as the exception. */
+        fun startRx(frequency:Long,preset:String?=null):RxStart{
+            val out=JsonParser.parseString(nativeStartRx(handle,frequency,preset.orEmpty())).asJsonObject
+            out["error"]?.takeIf{it.isJsonPrimitive}?.let{error(it.asString)}
+            return gson.fromJson(out,RxStart::class.java)
+        }
         fun pump():Pump=gson.fromJson(nativePump(handle),Pump::class.java)
         fun stopRx():Pump=gson.fromJson(nativeStopRx(handle),Pump::class.java)
         /** [plan] at [carrier]: written to the SD card and played (receiving pauses and resumes); the Flipper's refusal as the exception. */
@@ -193,7 +199,7 @@ internal object NativeFlipper {
     }
 
     @JvmStatic private external fun nativeOpen(bridge:Any):String
-    @JvmStatic private external fun nativeStartRx(handle:Long,frequency:Long):String
+    @JvmStatic private external fun nativeStartRx(handle:Long,frequency:Long,preset:String):String
     @JvmStatic private external fun nativePump(handle:Long):String
     @JvmStatic private external fun nativeStopRx(handle:Long):String
     @JvmStatic private external fun nativeTransmit(handle:Long,pulses:IntArray,frequency:Long,fsk:Boolean,deviationHz:Double):String

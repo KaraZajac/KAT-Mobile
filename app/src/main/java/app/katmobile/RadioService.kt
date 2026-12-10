@@ -184,7 +184,8 @@ class RadioService:Service() {
      * its command line streams the CC1101's pulses; KAT's core reads them as they come and cuts each
      * frame its decoders find out of the noise around it, and the frame is listed like an SDR's
      * burst. No IQ, so no spectrum, no level and no recording; no hopping (each retune restarts
-     * `rx_raw`); OOK, the firmware's own receive preset.
+     * `rx_raw`). The receive preset (Settings, FLIPPER ZERO) goes to doctor-firmware's `rx_raw`, as
+     * desktop KAT's `flipper_preset`; the other firmwares receive with their own AM preset.
      */
     private fun startFlipperReceiver(manager:UsbManager,device:UsbDevice){
         val s=Hub.settings.value
@@ -198,13 +199,14 @@ class RadioService:Service() {
         holdWakeLock()
         job=scope.launch{
             val recognizer=ProtocolRecognizer()
+            var modulation="AM"
             fun accept(b:NativeFlipper.Burst){
                 if(b.pulses.size !in 8..32768||b.pulses.any{it==0||it==Int.MIN_VALUE})return
                 // At most 60 s a pulse, as a saved session allows: a longer one (the silence a burst
                 // ended on) made the session unreadable at the next start.
                 val pulses=b.pulses.map{Pulse(it>0,minOf(kotlin.math.abs(it),60_000_000))}
                 recognizer.flipperReception(pulses,frequency,RadioKind.FLIPPER.label,s.flipperShowUnknown,
-                    "Flipper Zero · rx_raw")?.let(Hub::add)
+                    "Flipper Zero · rx_raw",modulation=modulation)?.let(Hub::add)
             }
             try{
                 FlipperUsb(manager,device).use{usb->
@@ -214,11 +216,15 @@ class RadioService:Service() {
                             Hub.usbModuleFound.value=radio?.external_found
                             Hub.verifiedFlipperUsb.value=device.deviceName
                         }
-                        session.startRx(frequency)
+                        val radioNotice=Hub.notice.value
+                        val rx=session.startRx(frequency,FlipperPresets.forUsb(s))
+                        modulation=if(rx.fm) "FM" else "AM"
+                        // The notice holds one message: the radio check's (just set) stays beside this one.
+                        rx.notice?.let{n->Hub.notice.value=listOfNotNull(radioNotice.takeIf{r->s.flipperExternal&&r.isNotBlank()},"Flipper Zero: $n").joinToString("\n\n")}
                         val started=SystemClock.elapsedRealtime()
-                        Hub.status.value=Hub.status.value.copy(firmware=usb.description,usbRxStartedMs=started,flipperRxRadio=if(radio?.rx==1) "EXT" else "INT",
+                        Hub.status.value=Hub.status.value.copy(firmware=usb.description,usbRxStartedMs=started,flipperRxRadio=if(radio?.rx==1) "EXT" else "INT",flipperPreset=rx.preset?:"AM",
                             message=if(s.hopping)"Reception is active · a Flipper does not hop: ${"%.3f".format(java.util.Locale.US,frequency/1e6)} MHz only" else "Reception is active")
-                        Hub.log("Flipper Zero RX opened · ${usb.description} · subghz rx_raw $frequency"+(radio?.let{" · ${it.summary}"}?:""))
+                        Hub.log("Flipper Zero RX opened · ${usb.description} · subghz rx_raw $frequency"+(rx.preset?.let{" $it"}?:"")+(radio?.let{" · ${it.summary}"}?:""))
                         var refresh=started;var counted=usb.bytesReceived
                         var pulseCount=0
                         val activity=ArrayDeque<PulseActivitySample>()

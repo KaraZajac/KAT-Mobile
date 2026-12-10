@@ -318,6 +318,8 @@ pub fn plan(req: &TxRequest) -> Result<TxPlan, String> {
         TxModulation::Fsk { deviation_hz } => (true, deviation_hz),
     };
     let protocol = req.decode.as_ref().map(|d| d.protocol.as_str()).unwrap_or("");
+    // The remote's frame, which tells how its type numbers the buttons (PSA's XOR, BF1, BF2).
+    let frame = req.decode.as_ref().and_then(|d| d.signal().ok());
     Ok(TxPlan {
         pulses: signal.iter().map(|p| if p.level { p.duration_us as i32 } else { -(p.duration_us as i32) }).collect(),
         frequency: req.frequency,
@@ -330,7 +332,11 @@ pub fn plan(req: &TxRequest) -> Result<TxPlan, String> {
             "button" if CAR_COMMANDS.iter().any(|&(c, _)| c == b) && !is_gate(protocol) => {
                 CAR_COMMANDS.iter().find(|&&(c, _)| c == b).map(|&(_, l)| l.to_string()).unwrap_or_default()
             }
-            _ => gate_buttons::button_label(protocol, b).to_string(),
+            _ => frame
+                .as_ref()
+                .and_then(|f| crate::protocols::capture_button_name(protocol, b, f.data, f.extra, f.serial))
+                .unwrap_or_else(|| gate_buttons::button_label(protocol, b))
+                .to_string(),
         }),
         button,
         sent,
@@ -368,8 +374,10 @@ fn encode(decode: &Decode, button: Option<u8>, recorded: &[LevelDuration]) -> Re
         crate::protocols::transmission(p, &from, button, None, clock)
             .ok_or_else(|| format!("{}: the encoder made no frame for this capture", decode.protocol))?
     };
-    let pressed = button.or(from.button).unwrap_or(0);
-    let sent = match sent_frame(&mut registry, &decode.protocol, &from, button, &upload) {
+    let sent_signal = sent_frame(&mut registry, &decode.protocol, &from, button, &upload);
+    // The button the frame sent carries (a BF2 PSA remote's held capture goes out as a new press).
+    let pressed = sent_signal.as_ref().and_then(|s| s.button).or(button).or(from.button).unwrap_or(0);
+    let sent = match sent_signal {
         Some(s) if advances(&registry, &decode.protocol, &from, &s) => Some(store_sent_frame(decode, &s)),
         _ => None,
     };

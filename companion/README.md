@@ -1,8 +1,10 @@
-# KAT Pocket Remote 0.13 for Flipper Zero
+# KAT Pocket Remote 0.14 for Flipper Zero
 
 Use the companion when connecting KAT Mobile to a Flipper over Bluetooth. USB OTG reception uses the firmware console directly.
 
 **0.13 streams every receiver's pulses to KAT's decoders, so car keys, gates and every other remote KAT reads arrive over Bluetooth. It also transmits anything KAT builds: Replay, the car buttons and Send next code.** Earlier versions sent only 24-bit LED-style frames and signal levels, so a car key never showed up, and could transmit only the bench LED remote. KAT Mobile tells you on the Flipper tab when the connected Remote is an older one.
+
+**0.14 receives with the preset you choose in KAT Mobile** (the Flipper tab, or Settings → FLIPPER ZERO): AM650, AM270 or AM101 for AM, and FM238, FM476, F4, F3, F2, Honda1, FM12K or FM20K for FM. A remote is read only with a preset near its own modulation. 0.13 received with AM650, and in Dual RX with FM238 (±2.4 kHz) on the FM radio, so a Jaguar Land Rover or Ford key (F4, ±14.3 kHz) was missed.
 
 | Installed Flipper firmware | Companion file | F7 SDK API | Matching source |
 | --- | --- | --- | --- |
@@ -11,13 +13,17 @@ Use the companion when connecting KAT Mobile to a Flipper over Bluetooth. USB OT
 
 Both files have the same installed name. Pick the row for the firmware already running on your Flipper. Copy that one file to the SD card under **apps/Sub-GHz/**. Open **Apps → Sub-GHz → KAT Pocket Remote**, enable Bluetooth, then open **Flipper → Bluetooth → Find Flipper** in KAT Mobile. For a cable session, exit the companion before starting USB RX.
 
-For simultaneous monitoring, connect an external CC1101 before opening Remote. Connect over Bluetooth, choose which receiver uses AM/OOK or FM/2-FSK, then start RX. Both radios listen on the selected frequency, and KAT's decoders read both: an AM/OOK remote is read from the AM receiver and a 2-FSK remote from the FM receiver. The paired traces and two-row history show peak RSSI for each interval. Swap radios restarts both receivers on the same frequency and begins a fresh trace. Save an event before switching to keep it for comparison.
+For simultaneous monitoring, connect an external CC1101 before opening Remote. Connect over Bluetooth, choose which receiver uses AM/OOK or FM/2-FSK and the preset of each, then start RX. Both radios listen on the selected frequency, and KAT's decoders read both: an AM/OOK remote is read from the AM receiver and a 2-FSK remote from the FM receiver. The paired traces and two-row history show peak RSSI for each interval. Swap radios restarts both receivers on the same frequency and begins a fresh trace. Save an event before switching to keep it for comparison.
 
 ### How the stream works
 
 The Remote squelches on each radio's signal strength. While the RSSI is at or above KAT Mobile's **Flipper peak threshold** (Settings, −65 dBm by default), it sends that radio's pulses, starting 512 pulses before the signal so the preamble is kept. After 80 ms below the threshold it sends a break, and KAT Mobile reports the frames its decoders hold. Lower the threshold to hear weaker remotes. If it is too close to the noise floor, the squelch stays open and noise fills the Bluetooth link.
 
 KAT Mobile asks for the stream (`T`) before it starts reception and drains it (`G`) between signal-level polls. Each reply carries up to 115 pulses. A pulse is a 16-bit word: bit 15 is the level, and bits 0–13 are the duration in µs, or in 32 µs steps when bit 14 is set (for gaps up to 524 ms). The word 0 is a break. KAT Mobile's side is `native/src/mobile_ble.rs`, the Remote's is `kat_stream.h`, and `tests/kat_stream_test.c` checks it on a computer. An older KAT Mobile never asks for the stream, and gets the 0.12 behaviour.
+
+### Receive presets
+
+KAT Mobile sends each receiver's preset before it starts reception (`C`). The request names the receiver: 0 is the only one, or Dual RX's AM one; 1 is Dual RX's FM one. AM650, FM238, FM476 and AM270 go by name, so the firmware's own tables are used. Any other preset goes as a CC1101 register image of up to 91 bytes, with its name for the Flipper's screen. The screen shows the preset in use: `EXT | 433.920 MHz | F4`, or `INT F4 | EXT AM650` in Dual RX, and while transmitting the transmission's own. A register image may not set register 0: the firmware ends the image at the first address 0, so such a request is refused. A Remote that takes presets says so in its hello (byte 16, bit 1). Every Bluetooth session starts again with AM650 and FM238 until KAT Mobile sends `C`, so an older KAT Mobile, which never sends it, receives as on 0.13.
 
 ### Transmitting
 
@@ -31,7 +37,9 @@ A long remote takes a few seconds to upload: CAME TWEE, at 3912 pulses, is about
 
 Earlier builds were used in Princeton LED bench tests. 0.13 has been checked on a computer. Its stream and transmit code runs in host tests, its replies decode in KAT's core, KAT's transmissions play back exactly as packed, and both builds pass the SDK's API check.
 
-Both builds have also run in [FlipperZeroEmu](https://github.com/KaraZajac/FlipperZeroEmu), on the real Unleashed 095 and Doctor 006 firmware, with an emulated CC1101 module on the header. A script stood in for the phone, speaking this protocol over the emulated Bluetooth, and KAT Mobile's own code decoded and packed. Recordings played to the emulated radios decoded as desktop KAT reads them, from one radio and in Dual RX either way round. Transmissions through either radio matched what KAT built, to 16 µs. It has not yet run on a real Flipper.
+Both builds have also run in [FlipperZeroEmu](https://github.com/KaraZajac/FlipperZeroEmu), on the real Unleashed 095 and Doctor 006 firmware, with an emulated CC1101 module on the header. A script stood in for the phone, speaking this protocol over the emulated Bluetooth, and KAT Mobile's own code decoded and packed. Recordings played to the emulated radios decoded as desktop KAT reads them, from one radio and in Dual RX either way round. Transmissions through either radio matched what KAT built, to 16 µs. AcidCooKie has since received with 0.13 on a real Flipper (KAT Mobile #10).
+
+0.14's presets ran the same way on both firmwares. The module's register writes showed F4 on Dual RX's FM receiver and F3 on a single receiver, F3 again after a transmission. The bench LED replay went out with AM650 while F4 was the receive preset, and F4 was loaded again after it. A session after one that asked for F4, sending no preset of its own, received with AM650, and so did one that began again with `T`. The Jaguar XJ recordings decoded as Ford V1 from the FM receiver. The emulator does not model FM deviation, so whether F4 gets a real Jaguar Land Rover key where FM238 lost it is still for a real Flipper to show.
 
 ## Long Range Remote RX
 

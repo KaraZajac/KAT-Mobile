@@ -40,6 +40,8 @@ internal object PocketBle {
     val streamCapable = MutableStateFlow<Boolean?>(null)
     /** The connected Remote plays any transmission KAT builds (0.13+). */
     val txCapable = MutableStateFlow(false)
+    /** The connected Remote receives with any preset KAT Mobile sends ('C', 0.14+); an older one with AM650 and FM238 only. */
+    val presetCapable = MutableStateFlow(false)
     /** The running Remote session's link, while its Remote transmits. */
     @Volatile private var txLink: BleLink? = null
     /** A transmission is going out through the Remote. */
@@ -253,6 +255,7 @@ internal object PocketBle {
                         val flags=hello[5].toInt()
                         streamCapable.value=streamsPulses(hello)
                         txCapable.value=playsTransmissions(hello)
+                        presetCapable.value=takesPresets(hello)
                         txLink=if(txCapable.value) link else null
                         dualAvailable.value = flags and 10 == 10
                         Hub.status.value=Hub.status.value.copy(flipperRxRadio=if(flags and 2!=0) "EXT" else "INT")
@@ -325,6 +328,26 @@ internal object PocketBle {
                         link.remoteCommand('S')
                         link.remoteStream(Hub.settings.value.flipperPeakDbm,true)
                     } else Hub.notice.value="This KAT Pocket Remote reads only 24-bit LED remotes over Bluetooth. Install Remote 0.13 on the Flipper to read every remote."
+                    /**
+                     * The Remote's receivers start with [presets] (Settings, FLIPPER ZERO: the one
+                     * radio's, or Dual RX's AM and FM ones), sent before each start. A Remote older
+                     * than 0.14 has AM650 and FM238 only: those, and a notice when others were chosen.
+                     * The presets in use, and whether each is 2-FSK.
+                     */
+                    fun usePresets(presets:List<String>):List<Pair<String,Boolean>>{
+                        val fixed=listOf("AM650" to false,"FM238" to true)
+                        if(!presetCapable.value){
+                            val missing=presets.filterIndexed{role,name->name!=fixed[role].first}
+                            // A Remote older than 0.13 streams nothing: its own notice (above) says so.
+                            if(missing.isNotEmpty()&&streaming) Hub.notice.value="KAT Pocket Remote 0.13 receives with AM650 on one radio, and AM650 + FM238 in Dual RX. Install Remote 0.14 on the Flipper to receive with ${missing.joinToString(" and ")}."
+                            return fixed.take(presets.size)
+                        }
+                        return presets.mapIndexed{role,name->
+                            val p=NativeBleStream.rxPreset(role,name)
+                            link.remotePreset(p.packet)
+                            name to p.fm
+                        }
+                    }
                     val recognizer=ProtocolRecognizer()
                     fun deliver(burst:NativeFlipper.Burst,modulation:String,receiver:String){
                         if(burst.pulses.size !in 8..32768 || burst.pulses.any{it==0||it==Int.MIN_VALUE}) return
@@ -339,14 +362,17 @@ internal object PocketBle {
                         remoteLink=null
                         dualHistory.clear()
                         // Receiver 0 is the AM radio, 1 the FM radio; mode 1 puts AM on the external CC1101.
-                        fun dualReceivers()=listOf(false to "AM "+(if(mode==1) "EXT" else "INT"),true to "FM "+(if(mode==1) "INT" else "EXT"))
+                        var presets=listOf("AM650" to false,"FM238" to true)
+                        fun dualReceivers()=listOf(false to "AM "+(if(mode==1) "EXT" else "INT")+" · "+presets[0].first,
+                            true to "FM "+(if(mode==1) "INT" else "EXT")+" · "+presets[1].first)
                         var dualStreams:PocketStreams?=null
                         try {
+                            presets=usePresets(listOf(Hub.settings.value.flipperAmPreset,Hub.settings.value.flipperFmPreset))
                             val ack=link.remoteCommand(if(mode==1) 'D' else 'E')
                             check(ack[5].toInt() and 1 != 0) { "Dual RX did not start." }
                             if(streaming) dualStreams=PocketStreams(link,frequency,dualReceivers(),::deliver)
                             Hub.status.value=RadioStatus(running=true,device=device.name,radioKind=RadioKind.FLIPPER,
-                                frequency=frequency,flipperRxRadio="INT + EXT",
+                                frequency=frequency,flipperRxRadio="INT + EXT",flipperPreset="${presets[0].first} + ${presets[1].first}",
                                 message=if(streaming) "Dual RX · every protocol on AM and FM · paired channel levels" else "Dual RX · paired channel levels")
                             Hub.lastFlipperBurst.value=null
                             val supportsAmFrames=ack[5].toInt() and 8!=0
@@ -401,6 +427,7 @@ internal object PocketBle {
                         }
                         return@launch
                     }
+                    val (singlePreset,singleFm)=usePresets(listOf(FlipperPresets.single(Hub.settings.value))).first()
                     if(hasPreview) link.configurePreview(if(ledPreview || Hub.settings.value.flipperShowUnknown) triggerThreshold else 0,ledPreview)
                     val startReply=link.remoteCommand('R')
                     check(startReply[5].toInt() and 1!=0){"The remote did not enter RX"}
@@ -412,7 +439,7 @@ internal object PocketBle {
                     var pulseBytes=0L
 
                     val singleStreams=if(streaming) PocketStreams(link,frequency,
-                        listOf(false to "AM "+Hub.status.value.flipperRxRadio.ifBlank{"INT"}),::deliver) else null
+                        listOf(singleFm to (if(singleFm) "FM " else "AM ")+Hub.status.value.flipperRxRadio.ifBlank{"INT"}+" · "+singlePreset),::deliver) else null
 
                     remoteLink = link
 
@@ -521,7 +548,7 @@ internal object PocketBle {
                             // While the Remote transmits, the status says so (PocketBle.transmit restores it).
                             if(!sending) Hub.status.value=RadioStatus(running=flags and 1!=0,device=device.name,radioKind=RadioKind.FLIPPER,
 
-                                frequency=frequency,flipperRxRadio=antenna,rssiHistory=rssi.toList(),bytes=pulseBytes+2*(singleStreams?.words ?: 0L),
+                                frequency=frequency,flipperRxRadio=antenna,flipperPreset=singlePreset,rssiHistory=rssi.toList(),bytes=pulseBytes+2*(singleStreams?.words ?: 0L),
                                 message=if(singleStreams!=null) "KAT Pocket Remote · $antenna$screen · every protocol · ${singleStreams.bursts} bursts"
                                     else "KAT Pocket Remote · $antenna$screen · ${(count-baseline) and 0xffffffffL} LED frames")
 
@@ -700,6 +727,7 @@ internal object PocketBle {
                 dualAvailable.value=false
                 streamCapable.value=null
                 txCapable.value=false
+                presetCapable.value=false
                 dualMode.value=0
                 dualHistory.clear()
                 linkDbm.value=null

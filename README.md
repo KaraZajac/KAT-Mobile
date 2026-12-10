@@ -40,20 +40,25 @@ arising from use of this software.
   out of the noise around it and listed like an SDR's burst. Transmitting writes the transmission as a
   RAW `.sub` on its SD card and plays it (`subghz tx_from_file`: OOK, or 2-FSK at the protocol's
   deviation; the firmware's region lock applies). No IQ, so no spectrum, signal level, recording or
-  hopping, and OOK reception (the firmware's own preset). Official firmware, Momentum, RogueMaster,
+  hopping. It receives with the firmware's own AM preset; doctor-firmware's `rx_raw` takes the
+  receive preset chosen on the Flipper tab (F4 for Ford and Jaguar Land Rover keys, FM476, …), FM
+  included. Official firmware, Momentum, RogueMaster,
   Unleashed and the others desktop KAT follows; close any app on the Flipper first. The command line
   is USB-only (the Flipper's Bluetooth link carries its app protocol, not the console); over
   Bluetooth the companion app below does the same job. AcidCooKie has received a remote this way
   with a real Flipper on a Samsung phone (#10).
 - **Flipper Zero over Bluetooth** — with the **KAT Pocket Remote** companion running on the Flipper
-  (`companion/`, builds for Unleashed 095 and Doctor 006 firmware). Remote 0.13 streams the CC1101's
+  (`companion/`, builds for Unleashed 095 and Doctor 006 firmware). Remote 0.14 streams the CC1101's
   pulses, squelched on signal strength at the Flipper peak threshold (Settings), and KAT's decoders
-  read them as they do a USB Flipper's: every protocol KAT reads, car keys included. With an
-  external CC1101, **Dual RX** listens with both radios on one frequency, one in AM/OOK and one in
-  2-FSK, and decodes both, with live signal levels for each. Without a HackRF or a USB Flipper, the
+  read them as they do a USB Flipper's: every protocol KAT reads, car keys included. It receives
+  with the preset chosen on the Flipper tab: AM650 by default, F4 for Ford and Jaguar Land Rover
+  keys, FM476 for Kia, F3 for PSA, and the others desktop KAT knows. With an external CC1101,
+  **Dual RX** listens with both radios on one frequency, one with the AM preset and one with the FM
+  preset (FM238 by default), and decodes both, with live signal levels for each. Without a HackRF or a USB Flipper, the
   Remote also **transmits**: Replay, the car buttons and Send next code, with the preset a USB
   Flipper's `.sub` would use; reception pauses and resumes. A Remote older than 0.13 receives only
-  24-bit LED frames and sends only the bench LED remote, and the Flipper tab says so. Bluetooth
+  24-bit LED frames and sends only the bench LED remote; 0.13 receives with AM650 and FM238 only.
+  The Flipper tab says so. Bluetooth
   reception and transmission have run in tests and in
   [FlipperZeroEmu](https://github.com/KaraZajac/FlipperZeroEmu), which runs the real Unleashed 095
   and Doctor 006 firmware and the Remote with an emulated CC1101 module (Dual RX either way round,

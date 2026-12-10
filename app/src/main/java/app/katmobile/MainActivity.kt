@@ -597,7 +597,8 @@ class MainActivity:ComponentActivity(){
                 item{
                     val radioTitle=when(status.radioKind){RadioKind.HACKRF->"RADIO / HACKRF";RadioKind.RTLSDR->"RADIO / RTL-SDR";RadioKind.FLIPPER->"RADIO / FLIPPER ZERO";null->"HACKRF / RTL-SDR"}
                     val radioSummary=if(status.radioKind==RadioKind.FLIPPER){
-                        "SUB-GHZ COMMAND LINE · OOK · NO IQ, NO HOPPING"
+                        // The preset in use (while receiving), else the one it starts with.
+                        "SUB-GHZ COMMAND LINE · "+status.flipperPreset.ifBlank{FlipperPresets.single(s)}+" · NO IQ, NO HOPPING"
                     }else if(status.radioKind==RadioKind.RTLSDR){
                         val rtlRate=if(status.running)status.activeSampleRate else s.rtlSampleRate
                         "${"%.2f".format(Locale.US,rtlRate/1e6)} MS/s   GAIN ${RtlSdrUsb.gainLabel(s.rtlAutoGain,s.rtlGainTenthsDb)}   PPM ${s.rtlPpm}${if(s.rtlBiasTee)"   BIAS-T"else""}"
@@ -633,7 +634,7 @@ class MainActivity:ComponentActivity(){
                     latestReception?.let{c->ResizePlot("Pulses",look.height,80,320,{update(look.copy(height=it))}){m->PulsePlot(c,m)}}?:Text("Waiting for pulses",color=Dim)
                 }else SpectrumPlot(status,if(status.running||offline)status.activeSampleRate else s.sampleRate,peakHold,{peakHold=!peakHold},canTune,::tuneTo,if(status.running)lastKnown else null)
 
-                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){Text(if(pocketActive)"AM650" else "${"%.1f".format(status.powerDb)} dBFS",color=Green,fontFamily=MeterFont);Text(if(pocketActive)size(status.bytes)+" pulses received" else "${size(status.bytesPerSecond)}/s",color=Dim,fontFamily=MeterFont,fontSize=12.sp)}}}
+                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){Text(if(pocketActive)status.flipperPreset.ifBlank{"AM650"} else "${"%.1f".format(status.powerDb)} dBFS",color=Green,fontFamily=MeterFont);Text(if(pocketActive)size(status.bytes)+" pulses received" else "${size(status.bytesPerSecond)}/s",color=Dim,fontFamily=MeterFont,fontSize=12.sp)}}}
                 item{Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){
                     look.shortcuts.forEach{cmd->OutlinedButton(onClick={when(cmd){
                         "Mute"->update(look.copy(muted=!look.muted));"Peak hold"->peakHold=!peakHold;"Signals"->tab=1;"Archive"->tab=2;"Favorites"->showFavorites=true;else->pickFrequency=true
@@ -673,8 +674,12 @@ class MainActivity:ComponentActivity(){
                         signal?.let { Text("Bluetooth link   $it dBm  ·  "+when{it >= -60 -> "Strong";it >= -78 -> "Moderate";else -> "Weak"},color=Cyan,fontFamily=MeterFont,fontSize=12.sp) }
                         val streams by PocketBle.streamCapable.collectAsStateWithLifecycle()
                         val sends by PocketBle.txCapable.collectAsStateWithLifecycle()
+                        val takesPresets by PocketBle.presetCapable.collectAsStateWithLifecycle()
                         when(streams){
-                            true -> Text("Every protocol KAT reads, AM and FM"+(if(sends) ", and transmits" else "")+" · squelch ${s.flipperPeakDbm} dBm (Settings)",color=Dim,fontSize=12.sp)
+                            true -> {
+                                Text("Every protocol KAT reads, AM and FM"+(if(sends) ", and transmits" else "")+" · squelch ${s.flipperPeakDbm} dBm (Settings)",color=Dim,fontSize=12.sp)
+                                if(!takesPresets) Text("KAT Pocket Remote 0.13 receives with AM650 on one radio, and AM650 + FM238 in Dual RX. Install Remote 0.14 on the Flipper for F4 (Ford, Jaguar Land Rover) and the other presets.",color=MaterialTheme.colorScheme.error,fontSize=12.sp)
+                            }
                             false -> Text("This KAT Pocket Remote reads only 24-bit LED remotes. Install Remote 0.13 on the Flipper to read car keys and every other remote.",color=MaterialTheme.colorScheme.error,fontSize=12.sp)
                             null -> {}
                         }
@@ -728,7 +733,19 @@ class MainActivity:ComponentActivity(){
                     val tuneEnabled=canTune && !(bluetooth && pocketChoice!=null && !PocketBle.standalone)
                     OutlinedButton(onClick={pickFrequency=true},enabled=tuneEnabled,modifier=Modifier.fillMaxWidth()){
                         Column(Modifier.weight(1f)){Text("TUNED FREQUENCY",fontFamily=MeterFont,fontSize=10.sp);Text(frequency(if(flipperLive) status.frequency else s.frequency),fontFamily=MeterFont,fontSize=23.sp,fontWeight=FontWeight.Bold)}
-                        Text(if(bluetooth && dualMode!=0) "AM + FM" else "AM/OOK",fontFamily=MeterFont,fontSize=12.sp);Icon(Icons.Outlined.ExpandMore,"Choose frequency")
+                        val presets=if(bluetooth && dualMode!=0) "${s.flipperAmPreset} + ${s.flipperFmPreset}" else FlipperPresets.single(s)
+                        Text(if(flipperLive) status.flipperPreset.ifBlank{presets} else presets,fontFamily=MeterFont,fontSize=12.sp);Icon(Icons.Outlined.ExpandMore,"Choose frequency")
+                    }
+                    // The receiver's preset: a remote is read only with one near its own modulation (a
+                    // Ford or Jaguar Land Rover key: F4). Settings, FLIPPER ZERO has the same choices.
+                    fun choose(next:RadioSettings)=runCatching{Hub.configure(next)}.onFailure{Hub.notice.value=it.message?:"Check settings"}
+                    fun named(list:List<String>,label:String)=list.first{FlipperPresets.label(it)==label}
+                    if(bluetooth && dualMode!=0) Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                        Box(Modifier.weight(1f)){Choice("AM",s.flipperAmPreset,FlipperPresets.AM.map(FlipperPresets::label),!status.running&&!offline){choose(s.copy(flipperAmPreset=named(FlipperPresets.AM,it)))}}
+                        Box(Modifier.weight(1f)){Choice("FM",s.flipperFmPreset,FlipperPresets.FM.map(FlipperPresets::label),!status.running&&!offline){choose(s.copy(flipperFmPreset=named(FlipperPresets.FM,it)))}}
+                    } else Choice("Receive preset",FlipperPresets.single(s),(FlipperPresets.AM+FlipperPresets.FM).map(FlipperPresets::label),!status.running&&!offline){label->
+                        val name=named(FlipperPresets.AM+FlipperPresets.FM,label)
+                        choose(if(name in FlipperPresets.FM) s.copy(flipperFm=true,flipperFmPreset=name) else s.copy(flipperFm=false,flipperAmPreset=name))
                     }
                     if(flipperLive) Text(status.message,color=Dim,fontSize=12.sp)
                 } }
@@ -951,7 +968,7 @@ internal fun captureChannel(c:Capture):String{
         if(matches("appearance theme colors vibration sound mute alerts waterfall palette shortcuts layout signals"))item{OutlinedButton(onClick=appearance,modifier=Modifier.fillMaxWidth()){Text("Appearance & alerts   ·   "+look.theme)}}
         if(matches("PROTOCOLS / KAT RX "))item{Frame("PROTOCOLS / KAT RX"){
             Text(if(NativeDecoder.available)"${NativeDecoder.protocols.size} native KAT receive decoders"else"Native core unavailable",color=Green,fontSize=15.sp)
-            Text("Choose AM or FM for SDR reception. Flipper receives AM/OOK.",color=Dim,fontSize=12.sp)
+            Text("Choose AM or FM for SDR reception (RADIO) and a Flipper's receive presets (FLIPPER ZERO).",color=Dim,fontSize=12.sp)
             OutlinedButton(onClick={catalog=true}){Text("View supported protocols")}
         }}
         if(matches("IQ RECORDING format original c16 cf32 quota storage sigmf zip share export auto peak threshold pre-roll name"))item{Frame("IQ RECORDING"){
@@ -992,7 +1009,11 @@ internal fun captureChannel(c:Capture):String{
             Toggle("Bias-Tee (~4.5 V DC)",edit.rtlBiasTee,!running){edit=edit.copy(rtlBiasTee=it)}
             Text("Direct USB OTG for RTL2832U dongles with R820T / R820T2 / R828D tuners (including RTL-SDR Blog V3/V4). Keep Bias-Tee OFF unless powering an active LNA/antenna; DC-shorted antennas may damage the dongle.",color=Dim,fontSize=11.sp)
         }}
-        if(matches("FLIPPER ZERO external probe unknown protocols USB Bluetooth spectrum display scale peak sensitivity gain pulses RSSI recording background screen locked notify notification vibration"))item{Frame("FLIPPER ZERO",Modifier.testTag("flipper-settings")){
+        if(matches("FLIPPER ZERO external probe unknown protocols USB Bluetooth spectrum display scale peak sensitivity gain pulses RSSI recording background screen locked notify notification vibration modulation preset AM FM FSK F4 Ford Jaguar"))item{Frame("FLIPPER ZERO",Modifier.testTag("flipper-settings")){
+            Choice("Receive (one radio)",if(edit.flipperFm) "FM" else "AM",listOf("AM","FM"),!running){edit=edit.copy(flipperFm=it=="FM")}
+            Choice("AM preset",FlipperPresets.label(edit.flipperAmPreset),FlipperPresets.AM.map(FlipperPresets::label),!running){l->edit=edit.copy(flipperAmPreset=FlipperPresets.AM.first{FlipperPresets.label(it)==l})}
+            Choice("FM preset",FlipperPresets.label(edit.flipperFmPreset),FlipperPresets.FM.map(FlipperPresets::label),!running){l->edit=edit.copy(flipperFmPreset=FlipperPresets.FM.first{FlipperPresets.label(it)==l})}
+            Text("The preset sets the Flipper's receiver, and a remote is read only with one near its own modulation: a Ford or Jaguar Land Rover key needs FM with F4, a PSA key F3, a Kia FM476. Dual RX receives with the AM preset on one radio and the FM preset on the other. Over Bluetooth, KAT Pocket Remote 0.14 takes any preset on either firmware. Over USB, doctor-firmware's rx_raw takes them (F3, F2 and Honda1 only from its setting_user file); other firmwares receive with their own AM.",color=Dim,fontSize=12.sp)
             Toggle("Keep connected RX running in background",look.backgroundRx,!running){update(look.copy(backgroundRx=it))}
             Toggle("Notify on background reception",look.backgroundNotice,look.backgroundRx){update(look.copy(backgroundNotice=it))}
             Toggle("Detection vibration",look.vibration,true){update(look.copy(vibration=it))}
@@ -1036,7 +1057,7 @@ internal fun captureChannel(c:Capture):String{
             Text("In Signals, import a signal or IQ file, name a decoded command and open its reception history to inspect or export one reception.",color=Dim,fontSize=13.sp)
         }}
         item{Frame("FLIPPER DUAL RX"){
-            Text("Use the internal CC1101 and an external module together over Bluetooth. KAT Pocket Remote 0.13 listens on one frequency with AM/OOK on one radio and FM/2-FSK on the other, and KAT's decoders read both.")
+            Text("Use the internal CC1101 and an external module together over Bluetooth. KAT Pocket Remote listens on one frequency with the AM preset on one radio and the FM preset on the other (the Flipper tab; 0.14 takes any preset, 0.13 AM650 and FM238), and KAT's decoders read both.")
             Text("Tap a trace to inspect both levels. Select Princeton frame to see where a measured LED frame falls on the Flipper timeline. Named Dual events stay on this phone and can be reopened from the Flipper tab.",color=Dim,fontSize=13.sp)
         }}
         item{Surface(color=androidx.compose.ui.graphics.lerp(Panel,Cyan,.08f),shape=RoundedCornerShape(8.dp),modifier=Modifier.fillMaxWidth().testTag("kara-thanks")){

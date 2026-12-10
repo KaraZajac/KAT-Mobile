@@ -4,22 +4,8 @@
 
 use kat_rx::mobile_tx::{decode, key_search, plan, Decode, TxRequest};
 
-/// One frame of a 2016 Peugeot 208 remote (BF2 TEA, 2-FSK, a ~110 µs half bit): 192 pulses of
-/// KAT-Recordings' `psa/more/2016_peugeot_208_k2.sub`, which desktop KAT reads as serial AE74FA.
-const PEUGEOT_208: &[i32] = &[
-    114, -112, 112, -106, 114, -108, 112, -110, 110, -106, 116, -108, 112, -110, 110, -106, 116,
-    -108, 112, -104, 118, -106, 110, -112, 112, -110, 108, -108, 112, -112, 114, -102, 114, -108,
-    112, -112, 108, -114, 108, -112, 114, -104, 116, -102, 116, -218, 220, -222, 224, -216, 224,
-    -216, 222, -112, 112, -110, 106, -226, 106, -112, 108, -112, 220, -114, 110, -216, 226, -216,
-    114, -108, 224, -218, 110, -112, 112, -108, 112, -110, 218, -224, 108, -112, 216, -114, 110,
-    -216, 116, -106, 116, -104, 112, -114, 220, -218, 114, -108, 222, -216, 222, -226, 214, -222,
-    114, -108, 224, -106, 114, -220, 112, -106, 220, -112, 112, -106, 114, -222, 222, -216, 224,
-    -106, 114, -106, 112, -110, 114, -108, 110, -112, 112, -218, 110, -112, 218, -112, 110, -218,
-    222, -110, 110, -226, 220, -108, 112, -106, 110, -112, 114, -106, 110, -224, 110, -110, 218,
-    -110, 112, -224, 110, -106, 220, -114, 106, -226, 218, -110, 444, -440, 110, -108, 112, -112,
-    110, -106, 114, -106, 118, -106, 112, -108, 110, -112, 110, -112, 108, -110, 112, -110, 108,
-    -114, 108, -112, 110, -110
-];
+mod common;
+use common::PEUGEOT_208;
 
 /// The 208's frame as KAT Mobile decodes it: PSA, waiting for the key search.
 fn undecrypted() -> Decode {
@@ -104,9 +90,14 @@ fn send_next_code_keeps_the_captured_button_and_sends_the_next_counter() {
     let plan = next(from.clone(), PEUGEOT_208);
     let sent = plan.sent.expect("a rolling code keeps the frame sent");
     assert_eq!(sent.serial, from.serial);
-    assert_eq!(sent.button, from.button, "the captured button, not KAT's generic command of that code");
+    // The captured button is Trunk, held (0x30): it goes out as a new press's first frame sends it
+    // (0x10), not as KAT's generic command of that code, and is named as BF2 numbers it.
+    assert_eq!(from.button, Some(0x30));
+    let first = from.button.map(|b| b & !0x60);
+    assert_eq!(sent.button, first, "the captured button, as a new press");
     assert_eq!(sent.counter, from.counter.map(|c| c.wrapping_add(1)));
-    assert_eq!(plan.button, from.button);
+    assert_eq!(plan.button, first);
+    assert_eq!(plan.button_label.as_deref(), Some("Trunk"));
     // And the air carries it: sent twice with a gap (a level that goes on is one pulse on air),
     // read back, and its key found again, it is that frame.
     let mut on_air: Vec<i32> = Vec::new();

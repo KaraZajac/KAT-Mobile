@@ -189,15 +189,46 @@ static inline uint64_t kat_tx_air_us(const KatTx* t) {
 }
 
 /* A CC1101 register image as in a .sub's Custom_preset_data: address/value pairs, 00 00, then the
- * 8-byte PA table, `length` bytes in all. */
+ * 8-byte PA table, `length` bytes in all. The firmware's loader ends the pairs at the first address
+ * 0, so a pair for register 0 (00 xx) would cut the image short there: refused. */
 static inline bool kat_tx_preset_ok(const uint8_t* data, unsigned length) {
     if(length < 10 || length > KAT_TX_PRESET_MAX) return false;
     unsigned i = 0;
-    while(i + 1 < length && !(data[i] == 0 && data[i + 1] == 0)) {
+    while(i + 1 < length && data[i] != 0) {
         if(data[i] > 0x2Eu) return false; /* not a CC1101 configuration register */
         i += 2;
     }
-    return i + 2 + 8 == length;
+    return i + 2 + 8 == length && data[i + 1] == 0;
+}
+
+/* Receive presets ('C', 0.14): the preset a receiver starts with. Payload: the role (0 the only
+ * receiver, or Dual RX's AM one; 1 Dual RX's FM one), the preset (0 AM650, 1 FM238, 2 FM476, 3 the
+ * register image that follows, 4 AM270: the firmware's own tables by name, as 'Z' does), the
+ * image's length, the image, and at KAT_RX_NAME_AT the preset's name for the Flipper's screen
+ * (ASCII, NUL-padded). Every Bluetooth session ('T', and the end of the last one) starts again with
+ * AM650 (role 0) and FM238 (role 1), as 0.13 did, until a 'C'. */
+#define KAT_RX_ROLES 2u
+#define KAT_RX_PRESETS 5u
+#define KAT_RX_IMAGE 3u /* where the image starts */
+#define KAT_RX_NAME_AT 94u
+#define KAT_RX_NAME_MAX 6u
+#define KAT_RX_IMAGE_MAX (KAT_RX_NAME_AT - KAT_RX_IMAGE) /* 91 bytes */
+
+static inline bool kat_rx_preset_ok(const uint8_t* p) {
+    if(p[0] >= KAT_RX_ROLES || p[1] >= KAT_RX_PRESETS) return false;
+    if(p[1] != 3) return true;
+    return p[2] <= KAT_RX_IMAGE_MAX && kat_tx_preset_ok(p + KAT_RX_IMAGE, p[2]);
+}
+
+/* The preset's name in a 'C' payload, into `name` (KAT_RX_NAME_MAX + 1 bytes): its printable ASCII
+ * up to the first other byte; empty when there is none. */
+static inline void kat_rx_preset_name(const uint8_t* p, char* name) {
+    unsigned n = 0;
+    while(n < KAT_RX_NAME_MAX && p[KAT_RX_NAME_AT + n] >= 0x20u && p[KAT_RX_NAME_AT + n] < 0x7Fu) {
+        name[n] = (char)p[KAT_RX_NAME_AT + n];
+        n++;
+    }
+    name[n] = '\0';
 }
 
 /* A 'G' reply's position, receiver, count and words (reply[0..6] are the caller's): up to `max`

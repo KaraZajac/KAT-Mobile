@@ -24,6 +24,15 @@ class BleStreamTest {
         assertFalse(playsTransmissions(hello(byteArrayOf(0x2C,0x01,0x84.toByte(),0x03,0,0,1))))
     }
 
+    /** 0.14 takes receive presets ('C'): byte 16, bit 1; 0.13 plays transmissions only. */
+    @Test fun aRemoteThatTakesPresetsSaysSo() {
+        fun mark(vararg tail:Int)=byteArrayOf('K'.code.toByte(),'A'.code.toByte(),'T'.code.toByte(),'S'.code.toByte())+tail.map{it.toByte()}
+        assertTrue(takesPresets(hello(mark(1,115,3))))
+        assertTrue(playsTransmissions(hello(mark(1,115,3))))
+        assertFalse(takesPresets(hello(mark(1,115,1))))
+        assertFalse(takesPresets(hello(byteArrayOf(0x2C,0x01,0x84.toByte(),0x03,0,0,2))))
+    }
+
     /** An older Remote carries its last LED frame there: a HIGH of 50–2300 µs, or nothing yet. */
     @Test fun anOlderRemoteDoesNot() {
         assertFalse(streamsPulses(hello(byteArrayOf(0x2C,0x01,0x84.toByte(),0x03))))

@@ -2,6 +2,31 @@
 
 All notable changes to KAT Mobile are documented here.
 
+## [Unreleased]
+
+A Flipper receives with the preset you choose. A remote is read only with a preset near its own modulation, and a tester's Jaguar Land Rover key, a 2-FSK remote at ±14 kHz, was not read in Dual RX: its FM radio always used FM238 (±2.4 kHz).
+
+### Added
+
+- **Receive preset** for a Flipper, on the Flipper tab under the tuned frequency, and in Settings, FLIPPER ZERO (**Receive (one radio)** AM or FM, **AM preset**, **FM preset**). AM: AM650 (the default), AM270, AM101. FM: FM238 (the default), FM476 (Kia, Hyundai, Suzuki), F4 (Ford, Jaguar Land Rover, Honda V2), F3 (PSA, Hörmann BiSecur), F2 (Mazda), Honda1 (Honda), FM12K (Cardin S508), FM20K (Mercedes). These are desktop KAT's presets, and each is labelled with the remotes it reads. Dual RX uses the AM preset on one radio and the FM preset on the other. The tuned-frequency button and the Flipper panel show the preset in use.
+- **KAT Pocket Remote 0.14** (`companion/`, Unleashed 095 and Doctor 006) receives with any of them, on either firmware. KAT Mobile sends each receiver's preset before reception starts. AM650, FM238, FM476 and AM270 are sent by name, so the firmware's own tables are used; any other preset goes as a CC1101 register image. The Flipper's screen shows the preset in use, e.g. `INT F4 | EXT AM650`, and while transmitting the transmission's own. Every Bluetooth session starts again with AM650 and FM238, so an older KAT Mobile, which never sends a preset, receives as before. A Remote 0.13 receives with AM650 on one radio and AM650 + FM238 in Dual RX, and the Flipper tab says to install 0.14 for the others.
+- Over USB, doctor-firmware's `rx_raw` gets the preset, as desktop KAT's `flipper_preset` does, and an FM preset decodes 2-FSK. Its console knows F3, F2 and Honda1 only from `subghz/assets/setting_user` on its SD card: the preset lists mark them, and when the Flipper refuses one the message says so. The other firmwares' `rx_raw` takes no preset: they receive with their own AM, and a notice says why. An imported desktop config.ini's `flipper_preset` sets the AM or FM preset.
+
+### Fixed
+
+- **A fast PSA remote (BF2, TEA) received through a Flipper reached nothing.** Over USB and over Bluetooth, the stream cut out only the frames a decoder confirms on its own, and such a frame is confirmed only by PSA's key search: the 2016 Peugeot 208 and the tester's Citroën key were never read through a Flipper. They now reach the key search, as from an SDR.
+- **KAT Pocket Remote:** a transmission's register image that sets register 0 is refused. The firmware ends an image at the first address 0, so the rest of it, the PA table included, was lost.
+- **"Send next code" names the button the frame carries** as the remote numbers it: the 208's held Trunk (`0x30`) showed as "Other". From a held press's frame it now sends the button as a new press does (`0x10`).
+
+### Fixed (KAT's core)
+
+- **PSA, from desktop KAT:** a BF2 remote's button byte is named as the remote numbers it: `0x00` Lock, `0x08` Unlock, `0x10` Trunk, held `+0x20`/`+0x60`. **TX Lock, Unlock and Trunk** on a BF2 remote sent BF1's 0, 1 and 2, codes the remote never sends; they now send its own `0x00`, `0x08` and `0x10`.
+
+### Tests
+
+- Remote 0.14 ran in [FlipperZeroEmu](https://github.com/KaraZajac/FlipperZeroEmu) on both firmwares, with an emulated CC1101 module, a script standing in for the phone. The module's recorded SPI writes showed F4's deviation register (DEVIATN 0x31) on Dual RX's FM receiver and F3's (0x42) on a single receiver, F3 again after a transmission. The Jaguar XJ recordings, played to the emulated Flipper, decoded as Ford V1 from the FM receiver. The emulator does not model FM deviation: how much better a real Flipper hears a Jaguar Land Rover key with F4 is still for a real Flipper to show.
+- Native: every preset's `C` request; a USB session on a doctor-firmware console that prints the firmware's real refusal (F4 kept after a transmission, F3 refused in words, another firmware's AM with a notice); the 208's frame through the USB and the Bluetooth streams; "Send next code" of its held Trunk. JVM: settings saved by earlier versions keep AM650 and FM238, an unknown saved preset, and config.ini import. Host test of the Remote's request checks, plain and under the address and undefined-behaviour sanitizers.
+
 ## [1.42.3] - 2026-12-09
 
 A Flipper's reception goes on with the phone locked, over USB or Bluetooth, by AcidCooKie (@viruskrew, #10). The receive core is still KAT 1.42.2's.

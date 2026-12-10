@@ -189,6 +189,55 @@ static void transmit_preset(void) {
     memcpy(bad, am650, sizeof(am650));
     bad[0] = 0x3E; /* PATABLE / a status register, not configuration */
     CHECK(!kat_tx_preset_ok(bad, sizeof(bad)));
+    /* A pair for register 0 (IOCFG2): the firmware's loader would stop at its address. */
+    memcpy(bad, am650, sizeof(am650));
+    bad[2] = 0x00;
+    CHECK(!kat_tx_preset_ok(bad, sizeof(bad)));
+}
+
+/* A 'C' payload (0.14): role, preset, image length, image, name at KAT_RX_NAME_AT. */
+static void receive_preset(void) {
+    /* KAT's F4 (2-FSK ±14.28 kHz, Ford / JLR), as native/src/radio/preset.rs has it. */
+    static const uint8_t f4[] = {
+        0x02, 0x0D, 0x0B, 0x06, 0x08, 0x32, 0x07, 0x04, 0x14, 0x00, 0x13, 0x02, 0x12, 0x04, 0x11,
+        0x83, 0x10, 0x6A, 0x15, 0x31, 0x18, 0x18, 0x19, 0x16, 0x1D, 0x91, 0x1C, 0x00, 0x1B, 0x07,
+        0x20, 0xFB, 0x22, 0x10, 0x21, 0x56, 0x00, 0x00, 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00,
+    };
+    uint8_t p[100] = {0};
+    char name[KAT_RX_NAME_MAX + 1];
+    p[0] = 1; /* Dual RX's FM receiver */
+    p[1] = 3;
+    p[2] = sizeof(f4);
+    memcpy(p + KAT_RX_IMAGE, f4, sizeof(f4));
+    memcpy(p + KAT_RX_NAME_AT, "F4", 2);
+    CHECK(kat_rx_preset_ok(p));
+    kat_rx_preset_name(p, name);
+    CHECK(strcmp(name, "F4") == 0);
+    p[2] = sizeof(f4) - 1; /* PA table cut short */
+    CHECK(!kat_rx_preset_ok(p));
+    p[2] = KAT_RX_IMAGE_MAX + 1; /* would run into the name */
+    CHECK(!kat_rx_preset_ok(p));
+    p[2] = sizeof(f4);
+    p[0] = 2; /* no third receiver */
+    CHECK(!kat_rx_preset_ok(p));
+    p[0] = 0;
+    p[1] = 5; /* no such preset */
+    CHECK(!kat_rx_preset_ok(p));
+    /* The firmware's own tables by name need no image. */
+    for(uint8_t preset = 0; preset < KAT_RX_PRESETS; preset++) {
+        if(preset == 3) continue;
+        memset(p, 0, sizeof(p));
+        p[1] = preset;
+        CHECK(kat_rx_preset_ok(p));
+    }
+    /* A name is printable ASCII, at most six characters. */
+    memcpy(p + KAT_RX_NAME_AT, "Honda1", 6);
+    kat_rx_preset_name(p, name);
+    CHECK(strcmp(name, "Honda1") == 0);
+    p[KAT_RX_NAME_AT + 2] = 0x07;
+    kat_rx_preset_name(p, name);
+    CHECK(strcmp(name, "Ho") == 0);
 }
 
 /* Streaming off (an older KAT Mobile): the ring is never read into the queue. */
@@ -208,6 +257,7 @@ int main(void) {
     disabled();
     transmit_upload();
     transmit_preset();
+    receive_preset();
     if(failures) {
         printf("%u failed\n", failures);
         return 1;

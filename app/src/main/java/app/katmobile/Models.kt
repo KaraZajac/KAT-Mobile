@@ -26,6 +26,8 @@ data class RadioSettings(
     val rtlGainTenthsDb:Int=402, val rtlPpm:Int=0, val rtlBiasTee:Boolean=false,
     /** Desktop KAT's `flipper_radio = external`: ask a Flipper Zero for the CC1101 module on its GPIO header (when fitted), else its built-in radio. */
     val flipperExternal:Boolean=false,
+    /** A Flipper Zero's receive presets ([FlipperPresets]): one radio receives with the FM one when [flipperFm], else the AM one; Dual RX uses both. */
+    val flipperFm:Boolean=false, val flipperAmPreset:String="AM650", val flipperFmPreset:String="FM238",
     val iqRecordingFormat: RecordingFormat = RecordingFormat.ORIGINAL,
     val iqZipForTransfer:Boolean=false, val iqSaveSigmf:Boolean=false, val iqPreSeconds:Int=0, val iqAuto:Boolean=false, val iqTriggerDb:Int=-24,
     val iqQuietMs:Int=500, val iqPrefix:String="autoiq"
@@ -47,6 +49,7 @@ data class RadioSettings(
         require(rtlSampleRate in RtlSdrUsb.SAMPLE_RATES){"Unsupported RTL-SDR sample rate"}
         require(rtlGainTenthsDb in RtlSdrUsb.R82XX_GAINS_TENTHS_DB){"Unsupported RTL-SDR tuner gain"}
         require(rtlPpm in -100..100){"RTL-SDR PPM correction must be −100 to 100"}
+        require(flipperAmPreset in FlipperPresets.AM && flipperFmPreset in FlipperPresets.FM){"Unknown Flipper receive preset"}
     }
     companion object {fun mhz(s:String):Long=s.trim().replace(',','.').toBigDecimal().multiply(1_000_000.toBigDecimal()).longValueExact().also{require(it in 1_000_000L..6_000_000_000L)}}
 }
@@ -131,7 +134,9 @@ data class RadioStatus(val running:Boolean=false,val device:String="No device",v
     val message:String="Connect HackRF or RTL-SDR using USB OTG",val frequency:Long=433_920_000,
     val hopIndex:Int=0,val hopTotal:Int=0,val hopSwitches:Long=0,
     val bytes:Long=0,val bytesPerSecond:Long=0,val gaps:Long=0,val powerDb:Float=-100f,
-    val flipperRxRadio:String="",val usbRxStartedMs:Long=0,val usbPulseActivity:List<PulseActivitySample> = emptyList(),
+    val flipperRxRadio:String="",
+    /** The preset a Flipper receives with ("AM650", "F4", "AM650 + F4" in Dual RX, "AM": the firmware's own); "" when no Flipper receives. */
+    val flipperPreset:String="",val usbRxStartedMs:Long=0,val usbPulseActivity:List<PulseActivitySample> = emptyList(),
     val rssiHistory:List<Int> = emptyList(),val spectrum:List<Float> = emptyList(),val spectrumCenter:Long=0L,val iqArmed:Boolean=false,val iqPeakDbfs:Double?=null,val recording:String="",val recordingBytes:Long=0,val transmitting:Boolean=false)
 
 object StateFormat {
@@ -146,6 +151,14 @@ object StateFormat {
         if(settings.get("modulation")?.asString=="AUTO") settings.addProperty("modulation","AM")
         if(incoming.getAsJsonObject("settings")?.has("flipperShowUnknown")!=true)
             settings.addProperty("flipperShowUnknown",settings.get("showUnknown").asBoolean)
+        // A receive preset this build does not know (a later build's, a hand-edited file) is
+        // the default, not a session set aside for it.
+        val defaults=RadioSettings()
+        for((key,known,fallback) in listOf(Triple("flipperAmPreset",FlipperPresets.AM,defaults.flipperAmPreset),
+                Triple("flipperFmPreset",FlipperPresets.FM,defaults.flipperFmPreset))){
+            val name=settings.get(key)?.takeIf{it.isJsonPrimitive}?.asString
+            if(name !in known) settings.addProperty(key,fallback)
+        }
         val items=com.google.gson.JsonArray()
         root["captures"].asJsonArray.forEach{items.add(merge(gson.toJsonTree(Capture()).asJsonObject,it.asJsonObject))}
         root.add("captures",items)
@@ -253,6 +266,9 @@ object StateFormat {
         val values=text.lineSequence().map{it.substringBefore(';').substringBefore('#').trim()}.filter{'=' in it}.associate{it.substringBefore('=').trim() to it.substringAfter('=').trim()}
         fun i(k:String,d:Int)=values[k]?.toIntOrNull()?:d
         fun b(k:String,d:Boolean)=values[k]?.lowercase()?.let{it in listOf("true","yes","1","on")}?:d
+        // Desktop's `flipper_preset` (doctor-firmware's rx_raw preset): an FM one is the FM preset and
+        // receives FM, an AM one the AM preset.
+        val preset=values["flipper_preset"]?.let(FlipperPresets::named)
         // Hz as desktop writes it, or MHz below 10 000 as its parser also reads (a hand-edited "433.92" was ignored).
         return base.copy(frequency=values["default_frequency"]?.trim()?.toBigDecimalOrNull()?.let{v->(if(v<10_000.toBigDecimal())v.movePointRight(6) else v).toLong()}?:base.frequency,
             lna=i("default_lna_gain",base.lna),vga=i("default_vga_gain",base.vga),amp=b("default_amp",base.amp),
@@ -266,7 +282,10 @@ object StateFormat {
             psaKeySearch=b("autobf",base.psaKeySearch),
             autosave=b("session_autosave",base.autosave),includeRaw=b("include_raw_pairs",base.includeRaw),
             txVga=i("tx_vga_gain",base.txVga),txAmp=b("tx_amp",base.txAmp),
-            flipperExternal=values["flipper_radio"]?.lowercase()?.let{it=="external"||it=="ext"}?:base.flipperExternal).also{it.validate()}
+            flipperExternal=values["flipper_radio"]?.lowercase()?.let{it=="external"||it=="ext"}?:base.flipperExternal,
+            flipperFm=preset?.let{it in FlipperPresets.FM}?:base.flipperFm,
+            flipperAmPreset=preset?.takeIf{it in FlipperPresets.AM}?:base.flipperAmPreset,
+            flipperFmPreset=preset?.takeIf{it in FlipperPresets.FM}?:base.flipperFmPreset).also{it.validate()}
     }
 }
 

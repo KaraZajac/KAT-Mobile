@@ -9,6 +9,6 @@ App(
     fap_icon="images/kat_10px.png",
     fap_icon_assets="images",
     fap_author="CooKie",
-    fap_version="0.13",
+    fap_version="0.14",
     fap_description="KAT Mobile companion: Sub-GHz reception over Bluetooth",
 )

@@ -4,13 +4,15 @@
 //! remote KAT can create must read over Bluetooth as it reads from its own pulses.
 
 use kat_rx::mobile_ble::{
-    ble_transmission, pulse_of, word_of, BleStream, BleTransmission, HEADER, MAX_WORDS, PACKET, TX_CHUNK_WORDS, TX_MAX_WORDS,
-    TX_PRESET_MAX,
+    ble_rx_preset, ble_transmission, pulse_of, rx_preset_is_fm, word_of, BleStream, BleTransmission, HEADER, MAX_WORDS, PACKET,
+    RX_IMAGE, RX_NAME_AT, RX_PRESETS_AM, RX_PRESETS_FM, TX_CHUNK_WORDS, TX_MAX_WORDS, TX_PRESET_MAX,
 };
 use kat_rx::mobile_flipper::FlipperBurst;
 use kat_rx::mobile_tx::{manual_remotes, plan, TxRequest};
 
 const F433: u32 = 433_920_000;
+
+mod common;
 
 /// A Princeton press (24 bits, 390/1170 µs, sent four times).
 fn princeton() -> Vec<i32> {
@@ -125,6 +127,17 @@ fn a_press_streamed_over_bluetooth_is_read() {
     assert!(!read.is_empty(), "no Princeton burst in {} bursts", bursts.len());
     // Cut out of the noise around it.
     assert!(read[0].pulses.len() <= princeton().len() + 8, "{} pulses", read[0].pulses.len());
+}
+
+/// A fast PSA remote's frame, which only the key search confirms, reaches the app over Bluetooth too.
+#[test]
+fn a_fast_psa_remote_streamed_over_bluetooth_reaches_the_key_search() {
+    let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+    let words = squelched(common::PEUGEOT_208, &mut seed);
+    let mut stream = BleStream::new(F433, true, 0);
+    let bursts = receive(&mut stream, &replies(&words, 0, MAX_WORDS, &mut 0));
+    let psa = bursts.iter().filter(|b| common::psa_waiting_for_its_key(&b.pulses)).count();
+    assert!(psa >= 1, "no PSA frame in {} bursts", bursts.len());
 }
 
 /// Every remote KAT can create ("Add manually": KeeLoq makers, Nice, CAME, FAAC, Security+, …),
@@ -326,4 +339,46 @@ fn what_the_remote_cannot_hold_is_refused() {
     let t = ble_transmission(&[300, 200, -500, -500, 400], 433_920_000, None).unwrap();
     assert_eq!((t.words, t.uploads.len()), (3, 1));
     assert_eq!(played(&t).0, vec![500, -1000, 400]);
+}
+
+/// A receive preset (`C`, Remote 0.14) for each receiver: the firmware's own AM650, FM238, FM476 and
+/// AM270 by name, every other preset (F4 for Ford and Jaguar Land Rover keys, F3 for PSA, …) as a
+/// register image the Remote accepts, with its name for the Flipper's screen.
+#[test]
+fn every_receive_preset_fits_the_remote() {
+    for (names, fm) in [(RX_PRESETS_AM, false), (RX_PRESETS_FM, true)] {
+        for name in names {
+            assert_eq!(rx_preset_is_fm(name), Ok(fm), "{name}");
+            for role in [0u8, 1] {
+                let p = ble_rx_preset(role, name).unwrap_or_else(|e| panic!("{name}: {e}"));
+                assert_eq!(p.len(), PACKET, "{name}");
+                assert_eq!(p[0], role, "{name}");
+                let code = p[1];
+                match *name {
+                    "AM650" => assert_eq!(code, 0),
+                    "FM238" => assert_eq!(code, 1),
+                    "FM476" => assert_eq!(code, 2),
+                    "AM270" => assert_eq!(code, 4),
+                    _ => {
+                        assert_eq!(code, 3, "{name}");
+                        let image = &p[RX_IMAGE..RX_IMAGE + usize::from(p[2])];
+                        assert!(preset_ok(image) && RX_IMAGE + image.len() <= RX_NAME_AT, "{name}: {image:02X?}");
+                        assert!(p[RX_IMAGE + image.len()..RX_NAME_AT].iter().all(|&b| b == 0), "{name}");
+                    }
+                }
+                if code != 3 {
+                    assert!(p[2..RX_NAME_AT].iter().all(|&b| b == 0), "{name}: no image");
+                }
+                let label: Vec<u8> = p[RX_NAME_AT..].iter().copied().take_while(|&b| b != 0).collect();
+                assert_eq!(label, name.as_bytes(), "{name}");
+            }
+        }
+    }
+    // F4, Ford's and Jaguar Land Rover's: 2-FSK ±14.28 kHz (DEVIATN 0x31).
+    let f4 = ble_rx_preset(1, "f4").unwrap();
+    let image = &f4[RX_IMAGE..RX_IMAGE + usize::from(f4[2])];
+    let deviatn = image.chunks_exact(2).take_while(|p| p != &[0, 0]).find(|p| p[0] == 0x15).map(|p| p[1]);
+    assert_eq!(deviatn, Some(0x31));
+    assert!(ble_rx_preset(2, "F4").is_err(), "two receivers");
+    assert!(ble_rx_preset(0, "FM999").is_err());
 }

@@ -42,15 +42,29 @@ internal object NativeBleStream {
         return Packets(out.uploads.map(::bytes),bytes(out.play),out.air_us)
     }
 
+    /** Receiver [role]'s `C` request (Remote 0.14+: 0 the only receiver or Dual RX's AM one, 1 Dual RX's FM one) for the preset [name], and whether that preset is 2-FSK. */
+    class RxPreset(val packet:ByteArray,val fm:Boolean)
+    private data class RxPresetJson(val packet:String="",val fm:Boolean=false,val error:String?=null)
+    fun rxPreset(role:Int,name:String):RxPreset {
+        check(NativeDecoder.available){"The KAT core is unavailable"}
+        val out=gson.fromJson(nativeRxPreset(role,name),RxPresetJson::class.java)
+        out.error?.let{error(it)}
+        return RxPreset(ByteArray(out.packet.length/2){i->out.packet.substring(2*i,2*i+2).toInt(16).toByte()},out.fm)
+    }
+
     @JvmStatic private external fun nativeOpen(frequency:Long,fm:Boolean,receiver:Int):Long
     @JvmStatic private external fun nativeReply(handle:Long,reply:ByteArray):String
     @JvmStatic private external fun nativeFlush(handle:Long):String
     @JvmStatic private external fun nativeClose(handle:Long)
     @JvmStatic private external fun nativeTransmission(pulses:IntArray,frequency:Long,fsk:Boolean,deviationHz:Double):String
+    @JvmStatic private external fun nativeRxPreset(role:Int,name:String):String
 }
 
 /** A Remote's hello says it plays uploaded transmissions ('Y', 'Z'): byte 16, bit 0, after the stream mark. */
 internal fun playsTransmissions(hello:ByteArray)=streamsPulses(hello) && hello.size>16 && hello[16].toInt() and 1!=0
+
+/** A Remote's hello says it takes receive presets ('C', 0.14+): byte 16, bit 1. */
+internal fun takesPresets(hello:ByteArray)=streamsPulses(hello) && hello.size>16 && hello[16].toInt() and 2!=0
 
 /** "KATS" in a Remote's hello: it streams pulses ('T', 'G'). Older Remotes carry LED frame timings there, and none starts with 16715 µs. */
 internal fun streamsPulses(hello:ByteArray)=hello.size>=16 && hello[10]=='K'.code.toByte() && hello[11]=='A'.code.toByte() &&
