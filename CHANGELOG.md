@@ -2,6 +2,20 @@
 
 All notable changes to KAT Mobile are documented here.
 
+## [Unreleased]
+
+Official app updates from GitHub, and a Flipper's receptions saved as files as they arrive, by AcidCooKie (@viruskrew, #11).
+
+### Added
+
+- **App updates.** About, **Update**, or Settings, APP UPDATES, **Check for updates**, asks GitHub for KAT Mobile's newest release and compares it with the installed version. **Check for updates on startup** is off until you turn it on; then the app checks at most once every six hours, and says nothing when the check fails. When a newer release is out, **Get update** downloads its APK from the release and installs nothing until it has checked it: its SHA-256 against the one GitHub gives for the file, its package name, its version, and its signing certificate against KAT Mobile's own. Only then does Android's installer open, and Android asks, as it does for any app, whether KAT Mobile may install apps and whether to install this one. Your data stays, as with any update of an app signed with the same key. A release without the APK or without GitHub's SHA-256 opens on GitHub instead.
+- **Auto-export of a Flipper's receptions** (Settings, FLIPPER ZERO): every reception of a known protocol over USB or Bluetooth is saved as a small JSON report (time, transport, protocol, frequency, modulation, pulses, duration, peak) to a folder you choose, or to Download/KAT-Flipper. Off until you turn it on. A file name prefix, the date and time in the name or not, **Test export** for the next reception only, the last 24 files, and **Compare two receptions**: their numbers side by side and, when the Signals library has their pulses, the two waveforms on one time scale. A reception of the Pocket Remote's LED test frame (Princeton, 433.92 MHz) is saved as a .sub of that frame.
+- About has buttons for Changes, Update, the website and GitHub, and the AcidCooKie credit links to their GitHub profile.
+
+### Changed
+
+- With **Keep connected RX running in background** on, closing the app while a Flipper receives leaves reception to its notification (**Stop RX** there ends it), the app opens on the Flipper tab when it comes back, and turning the phone no longer drops a Bluetooth link that waits for reception to start.
+
 ## [1.43.0] - 2026-12-09
 
 Released with KAT 1.43.0, whose receive core it carries. A Flipper receives with the preset you choose. A remote is read only with a preset near its own modulation, and a tester's Jaguar Land Rover key, a 2-FSK remote at ±14 kHz, was not read in Dual RX: its FM radio always used FM238 (±2.4 kHz).
