@@ -206,9 +206,8 @@ pub fn start(request: &str) -> StartReply {
         Ok(r) => r,
         Err(e) => return StartReply { id: None, error: Some(format!("bad request: {e}")) },
     };
-    if any_running() {
-        return StartReply { id: None, error: Some("A key recovery is already running".into()) };
-    }
+    // Validate the request first (so a bad one is told why, not "already running"), then refuse a
+    // second search. Building a search is cheap — it spawns no thread until past the busy check.
     let config_dir = std::path::PathBuf::from(&req.config_dir);
     let started = Instant::now();
     let (ctl, worker): (Ctl, Worker) = match req.kind.as_str() {
@@ -230,6 +229,9 @@ pub fn start(request: &str) -> StartReply {
         },
         other => return StartReply { id: None, error: Some(format!("unknown recovery: {other}")) },
     };
+    if any_running() {
+        return StartReply { id: None, error: Some("A key recovery is already running".into()) };
+    }
     let result = Arc::new(Mutex::new(None));
     let sink = Arc::clone(&result);
     let handle = std::thread::Builder::new()
