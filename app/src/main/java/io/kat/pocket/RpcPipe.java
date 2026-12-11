@@ -46,6 +46,45 @@ public final class RpcPipe {
             }
         } finally {storageReads.remove(id);}
     }
+    /** Collect a multi-frame query by command ID without treating an early frame as an ACK. */
+    public void query(int request,int response,byte[] payload,java.util.function.Consumer<byte[]> consume) throws Exception {
+        int id=sequence.incrementAndGet();
+        BlockingQueue<byte[]> queue=new ArrayBlockingQueue<>(2048);
+        storageReads.put(id,queue);
+        try {
+            transport.send(Wire.frame(id,request,payload));
+            for(int count=0;count<2048;count++) {
+                byte[] body=queue.poll(8,TimeUnit.SECONDS);
+                if(body==null || body.length==0) throw new IllegalStateException("Flipper RPC interrupted");
+                Map<Integer,Object> fields=Wire.fields(body);
+                int status=(int)Wire.number(fields,2);
+                if(status!=0)throw new IllegalStateException("Flipper returned status "+status);
+                if(fields.containsKey(response))consume.accept(Wire.data(fields,response));
+                else if(!fields.containsKey(4))throw new IllegalStateException("Unexpected Flipper RPC response");
+                if(Wire.number(fields,3)==0)return;
+            }
+            throw new IllegalStateException("Too many Flipper RPC frames");
+        } finally {storageReads.remove(id);}
+    }
+
+    /** Send a storage write as one command ID, awaiting the final storage status. */
+    public void writeFile(String path,byte[] bytes) throws Exception {
+        if(bytes.length==0 || bytes.length>512*1024)throw new IllegalArgumentException("Invalid file size");
+        int id=sequence.incrementAndGet();
+        CompletableFuture<Integer> future=new CompletableFuture<>();
+        acks.put(id,future);
+        try {
+            for(int offset=0;offset<bytes.length;offset+=512) {
+                int end=Math.min(bytes.length,offset+512);
+                byte[] payload=Wire.cat(Wire.str(1,path),Wire.bytes(2,Wire.bytes(4,Arrays.copyOfRange(bytes,offset,end))));
+                transport.send(Wire.frame(id,11,payload,end<bytes.length));
+                if(future.isDone() && end<bytes.length)throw new IllegalStateException("Flipper ended the write early: "+future.get());
+            }
+            int status=future.get(8,TimeUnit.SECONDS);
+            if(status!=0)throw new IllegalStateException("Flipper storage write returned status "+status);
+        } finally {acks.remove(id);}
+    }
+
     public void feed(byte[] bytes) {
         for(byte[] body:frames.feed(bytes)) {
             Map<Integer,Object> m=Wire.fields(body);int id=(int)Wire.number(m,1),status=(int)Wire.number(m,2);
