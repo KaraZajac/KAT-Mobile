@@ -138,6 +138,54 @@ fn hyundai_remotes_send_and_name_their_trunk() {
     }
 }
 
+/// A Fiat V1 decode of a synthetic remote, as KAT's core decodes one (`data`: the 13-byte frame's
+/// first 8 bytes, `extra`: its last 5): encoder-capable, as every Fiat V1 decode is.
+fn fiat_v1(serial: u32, counter: u16, data: &str, extra: &str) -> Decode {
+    Decode {
+        protocol: "Fiat V1".into(),
+        serial: Some(serial),
+        button: Some(0x8),
+        counter: Some(counter),
+        crc_valid: true,
+        data: data.into(),
+        bits: 104,
+        encoder_capable: true,
+        extra: Some(extra.into()),
+        key_search: false,
+        unchecked: false,
+    }
+}
+
+/// A HiTag2 remote whose key KAT does not know (desktop KAT 1.44.2): its encoder replays the
+/// captured frame whatever button is asked, so it gets no car commands, only Replay (rebuilt by the
+/// encoder when the app has no pulses), and its key is not known ("Recover key"). Signed with a key
+/// embedded in KAT, the same remote gets the car commands, and TX Lock sends a fresh code.
+#[test]
+fn a_hitag2_remote_without_its_key_is_replayed_only() {
+    let unknown = fiat_v1(0x5EED_0F51, 0x101, "15EED0F518407", "7AB6FBBEE7");
+    let actions = tx_actions(&unknown);
+    assert!(!actions.encodes && actions.buttons.is_empty() && !actions.key_known && actions.rebuilds_replay, "{actions:?}");
+    for (action, button) in [("button", Some(0x01)), ("next", None)] {
+        let err = plan(&request(action, Some(&unknown), button)).unwrap_err();
+        assert!(err.contains("can only replay"), "{action}: {err}");
+    }
+    // No pulses: the encoder's rebuild, which reads back as the captured frame.
+    let replay = plan(&request("replay", Some(&unknown), None)).unwrap();
+    assert!(replay.sent.is_none() && replay.button.is_none());
+    let heard = decode(&replay.pulses, u64::from(F433), false, false).unwrap();
+    let back = &heard.iter().find(|d| d.name == "Fiat V1").expect("the replay decodes").decode;
+    assert_eq!((back.data.as_str(), back.extra.as_deref()), (unknown.data.as_str(), unknown.extra.as_deref()));
+
+    let known = fiat_v1(0x5EED_0F52, 0x101, "15EED0F528406", "4BFB62A21C");
+    let actions = tx_actions(&known);
+    assert!(actions.encodes && actions.key_known && !actions.rebuilds_replay, "{actions:?}");
+    assert_eq!(actions.buttons.iter().map(|b| b.label.as_str()).collect::<Vec<_>>(), ["Lock", "Unlock", "Trunk", "Panic"]);
+    let lock = plan(&request("button", Some(&known), Some(0x01))).unwrap();
+    let sent = lock.sent.expect("a fresh code");
+    assert_eq!((sent.serial, sent.button, sent.counter), (Some(0x5EED_0F52), Some(0x4), Some(0x102)));
+    assert!(plan(&request("replay", Some(&known), None)).is_err(), "no pulses, and KAT builds its codes");
+}
+
 /// Every remote KAT can create with its embedded keys ("Add manually": KeeLoq manufacturers,
 /// Nice, CAME, FAAC, Security+, …) sends three presses; a rolling code's counter moves on each.
 #[test]

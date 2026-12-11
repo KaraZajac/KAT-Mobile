@@ -2,6 +2,19 @@
 
 All notable changes to KAT Mobile are documented here.
 
+## [1.46.1] - 2026-12-11
+
+Recover key for Fiat V1, Fiat V2 and Renault V1 remotes, which 1.45.0 and 1.46.0 never offered, and Replay alone for a HiTag2 remote whose key KAT does not know. The receive core is KAT 1.44.2's.
+
+### Fixed
+
+- **Recover key is offered for Fiat V1, Fiat V2 and Renault V1 remotes.** These decoders mark every frame encoder-capable, because KAT's encoder can always replay it, and the offer was hidden for any encoder-capable capture, so the HiTag2 search could only start for a plain Hitag2 remote. KAT's core now says whether the remote's key is known (a known, saved or serial-derived key that verifies its hop), as desktop KAT's Recover menu asks. A remote whose key a recovery saved is no longer offered again after the app restarts.
+- **A HiTag2 remote whose key KAT does not know gets Replay, not the car commands** ([KAT 1.44.2](https://github.com/KaraZajac/KAT/releases/tag/v1.44.2)). Its encoder sends the captured frame byte for byte whatever button is asked, so TX Lock could send a captured Unlock press, and the app reported Lock sent. Its details now offer Replay and Recover key, and say "KAT cannot build this remote's codes (its key is not known): Replay only."; once its key is known, the car commands send fresh codes. Renault V1 (ARF) frames, and Fiat V2 frames in the FCA fobs' or the Maserati keys' layout, which KAT only replays, get Replay alone too. An imported `.fob` of such a remote saved without its pulses replays its encoder's rebuild of the captured frame.
+
+### Tests
+
+- Native: a Fiat V1 remote without its key gets no car commands, its Replay without pulses reads back as the captured frame, and with an embedded key the car commands send a fresh code. On the device: two presses of such a remote are offered Recover key (HiTag2), and a remote whose key is known is not.
+
 ## [1.46.0] - 2026-12-11
 
 Flipper companion updates and settings profiles, both by AcidCooKie (@viruskrew). The receive core stays KAT 1.44.1's.

@@ -133,7 +133,8 @@ fn tx_engine() -> MutexGuard<'static, ProtocolRegistry> {
 /// What a capture can send besides Replay ([tx_actions]).
 #[derive(Serialize, Debug, PartialEq, Eq)]
 pub struct TxActions {
-    /// The protocol's encoder can build this capture's frames.
+    /// The protocol's encoder builds this capture's codes: encoder-capable, and not a remote KAT
+    /// can only replay ([replay_only]).
     pub encodes: bool,
     /// A gate, garage, barrier or alarm remote: "Send next code" and its own buttons. A car remote
     /// gets the car commands instead.
@@ -141,6 +142,11 @@ pub struct TxActions {
     /// The buttons offered: the car commands, or the gate remote's own buttons (none when its
     /// protocol has no list; "Send next code" sends the captured one).
     pub buttons: Vec<TxButton>,
+    /// KAT knows the remote's key ([key_known]): "Recover key" has nothing to find.
+    pub key_known: bool,
+    /// Replay needs no recorded pulses: a remote KAT can only replay, whose encoder rebuilds the
+    /// captured frame ([plan]'s "replay" for an imported `.fob` saved without its pulses).
+    pub rebuilds_replay: bool,
 }
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
@@ -149,11 +155,48 @@ pub struct TxButton {
     pub label: String,
 }
 
+/// Whether KAT can only replay the remote that sent `decode` (desktop's `hitag2_replay_only`): a
+/// HiTag2 remote whose key it does not know, whose encoder sends the captured frame unchanged
+/// whatever button is asked. Its decode is encoder-capable all the same, so the car commands and
+/// "Send next code" are not offered for it ([tx_actions]), and [plan] refuses them.
+fn replay_only(decode: &Decode) -> bool {
+    decode.signal().is_ok_and(|d| crate::protocols::hitag2_replay_only(&decode.protocol, &d))
+}
+
+/// Whether KAT knows the key of the remote that sent `decode`, so "Recover key" has nothing to find.
+/// A HiTag2 remote's decode is encoder-capable with or without a key (its encoder replays the
+/// frame), so for those the core checks for a known, saved or serial-derived key that verifies
+/// its hop (desktop's `hitag2_key_known`, which also sees a key recovered since); for the others,
+/// whether the encoder builds its frames.
+pub fn key_known(decode: &Decode) -> bool {
+    match decode.protocol.as_str() {
+        "Fiat V1" | "Fiat V2" | "Renault V1" | "Hitag2" => {
+            decode.signal().is_ok_and(|d| crate::protocols::hitag2_key_known(&decode.protocol, &d))
+        }
+        _ => decode.encoder_capable,
+    }
+}
+
+/// The captured frame of a remote KAT can only replay ([replay_only]), rebuilt by its encoder at
+/// the protocol's own timing: Replay of a capture the app has no pulses of.
+fn rebuilt_replay(decode: &Decode) -> Option<Vec<LevelDuration>> {
+    if !decode.encoder_capable || !replay_only(decode) {
+        return None;
+    }
+    let from = DecodedSignal { encoder_capable: true, ..decode.signal().ok()? };
+    let registry = tx_engine();
+    let p = registry.get(&decode.protocol).filter(|p| p.supports_encoding())?;
+    crate::protocols::transmission(p, &from, None, None, None)
+}
+
 /// Desktop's signal menu for a capture (`signal_actions_base`): the car commands for a car remote
-/// whose encoder can build its frames, "Send next code" and the remote's buttons for a gate,
-/// garage, barrier or alarm remote.
+/// whose encoder builds its codes, "Send next code" and the remote's buttons for a gate, garage,
+/// barrier or alarm remote; a remote KAT can only replay gets neither.
 pub fn tx_actions(decode: &Decode) -> TxActions {
-    let encodes = decode.encoder_capable && tx_engine().get(&decode.protocol).is_some_and(|p| p.supports_encoding());
+    let supported = tx_engine().get(&decode.protocol).is_some_and(|p| p.supports_encoding());
+    let replays = replay_only(decode);
+    let encodes = decode.encoder_capable && supported && !replays;
+    let rebuilds_replay = decode.encoder_capable && supported && replays;
     let gate = crate::protocols::is_keeloq_non_car(&decode.protocol)
         || crate::protocols::protocol_info(&decode.protocol).is_some_and(|i| i.category == Category::Gate);
     let buttons = if !encodes {
@@ -169,14 +212,15 @@ pub fn tx_actions(decode: &Decode) -> TxActions {
     } else {
         CAR_COMMANDS.iter().map(|&(code, label)| TxButton { code, label: label.to_string() }).collect()
     };
-    TxActions { encodes, gate, buttons }
+    TxActions { encodes, gate, buttons, key_known: key_known(decode), rebuilds_replay }
 }
 
 /// One transmission the app asks for ([plan]).
 #[derive(Deserialize, Debug, Default)]
 pub struct TxRequest {
-    /// "replay": the recorded pulses; "next": the captured button's next code; "button": the next
-    /// code of `button` (a car command or one of the remote's own buttons).
+    /// "replay": the recorded pulses (without them, the rebuilt frame of a remote KAT can only
+    /// replay); "next": the captured button's next code; "button": the next code of `button` (a car
+    /// command or one of the remote's own buttons).
     pub action: String,
     #[serde(default)]
     pub button: Option<u8>,
@@ -297,7 +341,12 @@ pub fn plan(req: &TxRequest) -> Result<TxPlan, String> {
     let own = own_preset(req.preset.as_deref());
     let (preset, modulation) = choose_tx_preset(own.as_ref(), received, presets);
     let (signal, button, sent) = match req.action.as_str() {
-        "replay" => (pulses_of(&req.pulses)?, None, None),
+        // Without pulses (a `.fob` saved without them), a remote KAT can only replay is rebuilt
+        // by its encoder: the captured frame unchanged.
+        "replay" => match req.decode.as_ref().filter(|_| req.pulses.is_empty()).and_then(rebuilt_replay) {
+            Some(signal) => (signal, None, None),
+            None => (pulses_of(&req.pulses)?, None, None),
+        },
         "next" | "button" => {
             let decode = req.decode.as_ref().ok_or("This capture has no decode to encode")?;
             let button = match req.action.as_str() {
@@ -355,6 +404,10 @@ fn is_gate(protocol: &str) -> bool {
 fn encode(decode: &Decode, button: Option<u8>, recorded: &[LevelDuration]) -> Result<(Vec<LevelDuration>, u8, Option<Decode>), String> {
     if !decode.encoder_capable {
         return Err(format!("{}: KAT cannot build this remote's frames (its key is not known)", decode.protocol));
+    }
+    // Its encoder would send the captured press, not this button or a new code.
+    if replay_only(decode) {
+        return Err(format!("{}: KAT can only replay this remote (it cannot build its codes)", decode.protocol));
     }
     // As desktop builds it from the capture: the decode, encoder-capable, with its display name.
     let from = DecodedSignal { encoder_capable: true, ..decode.signal()? };
@@ -664,7 +717,13 @@ pub extern "system" fn Java_app_katmobile_NativeTx_nativeActions(mut env: JNIEnv
         Ok(tx_actions(&decode))
     }))
     .unwrap_or_else(|_| Err("rejected".into()));
-    let text = json(&result.unwrap_or(TxActions { encodes: false, gate: false, buttons: Vec::new() }));
+    let text = json(&result.unwrap_or(TxActions {
+        encodes: false,
+        gate: false,
+        buttons: Vec::new(),
+        key_known: false,
+        rebuilds_replay: false,
+    }));
     jstring_of(&mut env, text)
 }
 

@@ -270,6 +270,29 @@ class AppTest {
         val known=Capture(protocol="KeeLoq",frequency=433_920_000,source="Test").withDecode(doorhan)
         assertTrue(KeyRecovery.offer(known,listOf(known)) is KeyRecovery.Offer.None)
     }
+    /** A HiTag2 remote whose key KAT does not know (two presses of a synthetic Fiat V1 remote): its decode is
+     * encoder-capable, since KAT's encoder can replay it, yet the details offer "Recover key" and Replay, not the car
+     * commands. 1.45.0 and 1.46.0 never offered the search for Fiat V1, Fiat V2 or Renault V1. The same remote signed
+     * with a key embedded in KAT gets the car commands and no offer. */
+    @Test fun aHitag2RemoteWithoutItsKeyIsOfferedRecovery(){
+        assertTrue("the native core must load",NativeDecoder.available)
+        fun fiatV1(id:String,serial:Int,counter:Int,data:String,extra:String)=Capture(id=id,protocol="Fiat V1",frequency=433_920_000,modulation="AM",source="Test")
+            .withDecode("""{"protocol":"Fiat V1","serial":$serial,"button":8,"counter":$counter,"data":"$data","bits":104,"crc_valid":true,"encoder_capable":true,"extra":"$extra"}""")
+        val p1=fiatV1("hv1",0x5EED0F51,0x101,"15EED0F518407","7AB6FBBEE7")
+        val p2=fiatV1("hv2",0x5EED0F51,0x102,"15EED0F51840B","7AB6FBBEEB")
+        assertTrue(KeyRecovery.offer(p1,listOf(p1)) is KeyRecovery.Offer.NeedMore)
+        val offer=KeyRecovery.offer(p1,listOf(p1,p2))
+        assertTrue("$offer",offer is KeyRecovery.Offer.Ready)
+        offer as KeyRecovery.Offer.Ready
+        assertEquals("hitag2",offer.candidate.kind)
+        assertEquals(setOf("hv1","hv2"),offer.candidate.captureIds)
+        val tx=NativeTx.actions(p1.decode)
+        assertTrue("$tx",!tx.encodes&&tx.buttons.isEmpty()&&!tx.key_known&&tx.rebuilds_replay)
+        val known=fiatV1("hv3",0x5EED0F52,0x101,"15EED0F528406","4BFB62A21C")
+        assertTrue(KeyRecovery.offer(known,listOf(known)) is KeyRecovery.Offer.None)
+        val sendable=NativeTx.actions(known.decode)
+        assertTrue("$sendable",sendable.encodes&&sendable.key_known&&sendable.buttons.size==4)
+    }
     @Test fun transmitControlsFollowTheRemoteAndNeedAHackRf(){
         val gate=Capture(protocol="KeeLoq",frequency=433_920_000,modulation="AM",source="Test",pulses=listOf(Pulse(true,400),Pulse(false,800))).withDecode(doorhan)
         compose.runOnIdle{Hub.importCapture(gate)}

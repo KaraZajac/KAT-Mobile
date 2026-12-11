@@ -44,8 +44,8 @@ object KeyRecovery {
 
     private val HITAG2 = setOf("Fiat V1", "Fiat V2", "Renault V1", "Hitag2")
 
-    /** The remotes recovered this session, so a decode-only HiTag2 fob is not offered again. Read
-     * from the UI thread ([offer]) and written from the service's coroutine ([drive]). */
+    /** The remotes recovered this session, not offered again even before their captures are
+     * re-decoded. Read from the UI thread ([offer]) and written from the service's coroutine ([drive]). */
     private val recovered = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     private fun field(c: Capture, key: String): String? =
@@ -53,10 +53,11 @@ object KeyRecovery {
             runCatching { JsonParser.parseString(it).asJsonObject[key]?.takeIf { v -> v.isJsonPrimitive }?.asString }.getOrNull()
         }
 
-    private fun bool(c: Capture, key: String): Boolean =
-        c.decode.takeIf { it.isNotBlank() }?.let {
-            runCatching { JsonParser.parseString(it).asJsonObject[key]?.takeIf { v -> v.isJsonPrimitive }?.asBoolean }.getOrNull()
-        } ?: false
+    /** Whether KAT knows the key of the remote [c] came from, as KAT's core decides it: a HiTag2
+     * remote's decode says "encoder-capable" with or without a key, since its encoder can replay it,
+     * so the core looks for a key that verifies the frame (one saved by a recovery too, also after
+     * a restart). */
+    private fun keyKnown(c: Capture): Boolean = NativeTx.actions(c.decode).key_known
 
     private fun frame(c: Capture): NativeRecover.Frame? {
         val data = field(c, "data") ?: return null
@@ -92,11 +93,11 @@ object KeyRecovery {
     /** The recovery offered for [selected] given all [captures]. */
     fun offer(selected: Capture, captures: List<Capture>): Offer {
         val (kind, label) = kindOf(selected) ?: return Offer.None
-        if (bool(selected, "encoder_capable")) return Offer.None // key already known (deciphered/sendable)
+        if (keyKnown(selected)) return Offer.None
         val key = (remoteKey(selected, kind) ?: return Offer.None).lowercase()
         if ("$kind/$key" in recovered) return Offer.None
         val min = if (kind == "faac") 3 else 2
-        val group = captures.filter { kindOf(it)?.first == kind && remoteKey(it, kind)?.lowercase() == key && !bool(it, "encoder_capable") }
+        val group = captures.filter { kindOf(it)?.first == kind && remoteKey(it, kind)?.lowercase() == key && !keyKnown(it) }
         // Distinct presses (different frames) only.
         val frames = group.mapNotNull(::frame).distinctBy { it.data to it.extra }
         return if (frames.size >= min) {
@@ -152,8 +153,7 @@ object KeyRecovery {
                 delay(400)
                 continue
             }
-            // Don't offer this remote again this session (a decode-only HiTag2 fob would not flip to
-            // "key known" on its own).
+            // Don't offer this remote again, even before its captures are re-decoded.
             if (result.status == "found") recovered += "${r.kind}/${r.serial.lowercase()}"
             if (result.redecode) Hub.redecodeCaptures(r.captureIds)
             Hub.log(result.message)

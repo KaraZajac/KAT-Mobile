@@ -527,7 +527,7 @@ class MainActivity:ComponentActivity(){
                 return@launch
             }
             val plan=withContext(Dispatchers.Default){NativeTx.plan(c,action,button?.code)}
-            val what=when(action){"replay"->"a replay of ${c.pulses.size} pulses";"next"->"the next code"+plan.button_label?.let{" ($it)"}.orEmpty();else->plan.button_label?:button?.label?:"a button"}
+            val what=when(action){"replay"->if(c.pulses.isEmpty())"a replay of the captured frame" else "a replay of ${c.pulses.size} pulses";"next"->"the next code"+plan.button_label?.let{" ($it)"}.orEmpty();else->plan.button_label?:button?.label?:"a button"}
             // Where the remote was heard (desktop KAT's `heard_frequency`), not where the radio was tuned.
             transmit(Hub.TxRequest(c.id,what,c.heardFrequency,plan))
         }catch(e:Exception){Hub.notice.value=e.message?:"This capture cannot be sent"}
@@ -868,14 +868,17 @@ class MainActivity:ComponentActivity(){
     }}
 }
 
-/** Desktop KAT's transmit actions: Replay for any capture; a car remote's Lock, Unlock, Trunk and Panic; a gate remote's next code and its own buttons. */
+/** Desktop KAT's transmit actions: Replay for any capture; a car remote's Lock, Unlock, Trunk and Panic; a gate remote's
+ * next code and its own buttons. A remote KAT can only replay (a HiTag2 key it does not know) gets Replay alone. */
 @Composable private fun TransmitControls(c:Capture,enabled:Boolean,rtlRxOnly:Boolean,send:(Capture,String,TxButton?)->Unit){
-    val tx=remember(c.decode){NativeTx.actions(c.decode)}
+    // A finished key recovery can make the same decode sendable: its key is saved now.
+    val recovery by KeyRecovery.running.collectAsStateWithLifecycle()
+    val tx=remember(c.decode,recovery?.id){NativeTx.actions(c.decode)}
     val message by Hub.txMessage.collectAsStateWithLifecycle()
     Text("TRANSMIT",color=Dim,fontSize=11.sp)
     if(rtlRxOnly)Text("RTL-SDR is receive-only; transmitting requires a HackRF or a Flipper Zero.",color=Dim,fontSize=11.sp)
     Row{
-        TextButton(onClick={send(c,"replay",null)},enabled=enabled&&c.pulses.isNotEmpty()){Text("Replay")}
+        TextButton(onClick={send(c,"replay",null)},enabled=enabled&&(c.pulses.isNotEmpty()||tx.rebuilds_replay)){Text("Replay")}
         if(tx.encodes&&tx.gate)TextButton(onClick={send(c,"next",null)},enabled=enabled){Text("Send next code")}
     }
     if(tx.encodes&&!tx.gate)tx.buttons.chunked(2).forEach{row->Row{row.forEach{b->TextButton(onClick={send(c,"button",b)},enabled=enabled){Text("TX ${b.label}")}}}}
@@ -886,7 +889,7 @@ class MainActivity:ComponentActivity(){
             DropdownMenu(expanded=open,onDismissRequest={open=false}){tx.buttons.forEach{b->DropdownMenuItem(text={Text(b.label)},onClick={open=false;send(c,"button",b)})}}
         }
     }
-    if(!tx.encodes&&c.decode.isNotBlank())Text("KAT cannot build this remote's codes (its key is not known): Replay only.",color=Dim,fontSize=11.sp)
+    if(!tx.encodes&&c.decode.isNotBlank())Text(if(tx.key_known)"KAT can only replay this remote: it cannot build its codes." else "KAT cannot build this remote's codes (its key is not known): Replay only.",color=Dim,fontSize=11.sp)
     if(message.isNotBlank())Text(message,color=Green,fontSize=11.sp)
 }
 
@@ -1191,9 +1194,11 @@ internal fun captureChannel(c:Capture):String{
 
 @Composable private fun WhatsNew(close:()->Unit){
     AlertDialog(onDismissRequest=close,title={Text("What's new · ${BuildConfig.VERSION_NAME}")},text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)){
-        Text("Flipper app updates from the phone",color=Green,fontWeight=FontWeight.Bold)
+        Text("Recover key for Fiat and Renault remotes",color=Green,fontWeight=FontWeight.Bold)
+        Text("A Fiat V1, Fiat V2 or Renault V1 remote whose key KAT does not know now gets Recover key in its details: 1.45.0 and 1.46.0 never offered it for these. Until its key is known, it gets Replay alone: TX Lock and the other car commands sent its captured press whatever button they named.")
+        Text("1.46.0 · Flipper app updates from the phone",color=Green,fontWeight=FontWeight.Bold)
         Text("Check Update, on the Flipper tab, reads the KAT Pocket Remote app on your Flipper and the official one for its firmware, verifies the official FAP's SHA-256, and installs or updates it over Bluetooth or USB OTG — no computer needed. Turn on automatic checks in Settings, FLIPPER ZERO. By AcidCooKie.")
-        Text("Back up and restore your settings",color=Green,fontWeight=FontWeight.Bold)
+        Text("1.46.0 · Back up and restore your settings",color=Green,fontWeight=FontWeight.Bold)
         Text("Settings, Backup & Restore Settings, saves the receiver, Auto IQ, export names and alerts as named profiles you can switch between, export to a file, import, or share with another phone. Wi-Fi and MQTT credentials, captures and folder grants stay on this phone. By AcidCooKie.")
         Text("1.45.0 · Key recovery on the phone",color=Green,fontWeight=FontWeight.Bold)
         Text("A signal's details now have Recover key, running KAT's own engines to find an unknown remote's key from several presses: HiTag2 (Fiat, Renault), KeeLoq magic-serial, Ford V1 (JLR) and FAAC SLH. It runs on the phone's GPU if it has one, else the CPU, in the background with a progress notification and Cancel. When a key is found the remote's captures decode with it, and the key is kept for next time. A JLR car key is never shown.")

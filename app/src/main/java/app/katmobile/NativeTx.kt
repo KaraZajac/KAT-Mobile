@@ -7,8 +7,11 @@ import com.google.gson.JsonParser
 /** A button a capture can send: a car command (Lock 0x01, Unlock 0x02, Trunk 0x04, Panic 0x08) or a gate remote's own. */
 data class TxButton(val code:Int=0,val label:String="")
 
-/** What a capture can send besides Replay, as desktop KAT's signal menu offers it. */
-data class TxActions(val encodes:Boolean=false,val gate:Boolean=false,val buttons:List<TxButton> = emptyList())
+/** What a capture can send besides Replay, as desktop KAT's signal menu offers it; whether KAT knows the remote's key
+ * ("Recover key" has nothing to find); and whether Replay needs no recorded pulses (a remote KAT can only replay, whose
+ * encoder rebuilds the captured frame). */
+data class TxActions(val encodes:Boolean=false,val gate:Boolean=false,val buttons:List<TxButton> = emptyList(),
+    val key_known:Boolean=false,val rebuilds_replay:Boolean=false)
 
 /** One transmission planned by KAT's core: what goes on air, its modulation, and for a rolling code the capture's decode after it (`sent`). */
 data class TxPlan(val pulses:IntArray=intArrayOf(),val frequency:Long=0,val modulation:String="",val fsk:Boolean=false,
