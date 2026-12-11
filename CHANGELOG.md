@@ -2,6 +2,19 @@
 
 All notable changes to KAT Mobile are documented here.
 
+## [1.46.0] - 2026-12-11
+
+Flipper companion updates and settings profiles, both by AcidCooKie (@viruskrew). The receive core stays KAT 1.44.1's.
+
+### Added
+
+- **Flipper companion updates** ([#12](https://github.com/KaraZajac/KAT-Mobile/pull/12)), by AcidCooKie. The Flipper tab's **Check Update** reads the KAT Pocket Remote app installed on the Flipper and the Flipper's firmware, downloads the firmware-matched official FAP from this repository (pinned to the release's commit, over HTTPS) and verifies it against `companion/SHA256SUMS` before touching the Flipper. It then installs or updates it in `/ext/apps/Sub-GHz` over Bluetooth or USB OTG — no computer needed. The transfer is staged to a separate file and read back to confirm it matches the verified FAP before it replaces the running app, the previous copy is kept as a backup, and a failed install rolls back. **Check for Flipper updates automatically**, in Settings, FLIPPER ZERO, is off until you turn it on, and then stays silent unless an update is available.
+- **Backup & Restore Settings** ([#13](https://github.com/KaraZajac/KAT-Mobile/pull/13)), by AcidCooKie. Settings gains named profiles of the receiver, Auto IQ, recording and Flipper export names, and alert preferences. Save several and switch between them, **Export** one to a versioned `.kat-settings.json` file, **Import** one, or **Share** it through Android so another phone can read the same bench setup. TX power, the PSA key search and the RTL bias-tee are left out of a portable profile — a shared profile cannot switch on bias-tee voltage — and Wi-Fi and MQTT credentials, captures and folder grants never leave the phone.
+
+### Tests
+
+- The companion verifier parses the two FAPs committed under `companion/`, confirms each matches its `SHA256SUMS` line and is a KAT Pocket Remote for the Flipper Zero, and rejects a wrong checksum or a file that is not a FAP.
+
 ## [1.45.0] - 2026-12-10
 
 Key recovery on the phone, matching desktop KAT: HiTag2, KeeLoq, Ford V1 (JLR) and FAAC SLH, on the phone's GPU or CPU. The receive core stays KAT 1.44.1's.
