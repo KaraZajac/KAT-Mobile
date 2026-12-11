@@ -2,6 +2,31 @@
 
 All notable changes to KAT Mobile are documented here.
 
+## [1.46.2] - 2026-12-11
+
+Key recovery, after a report that it closes the app: a search that ends now says how, a search the app did not finish is reported with Android's reason, and one that took the app down on the GPU moves the searches to the CPU. The receive core moves to [KAT 1.45.0](https://github.com/KaraZajac/KAT/releases/tag/v1.45.0), which adds the PPA gate protocol and a set of reference-sweep fixes.
+
+### Added
+
+- **PPA** ([KAT 1.45.0](https://github.com/KaraZajac/KAT/releases/tag/v1.45.0)): the remotes of PPA gate and garage-door operators, decode and transmit. A static 28-bit code or a rolling 56-bit one whose counter rides under a per-remote mask; KAT reads it and sends the next press. Verified against Unleashed's firmware C.
+- **Decode and transmit fixes from the core sweep**: Feron frames are checked (a false decode dropped), a Holtek HT12X frame no longer reports a false repeat after reception stops, Security+ 1.0 reads a stretched start pulse and sends the right next code (it steps by two), and a Nice O-Code remote's counter is descrambled.
+
+### Fixed
+
+- **How a key recovery ended is shown.** A found key, no key, or an error went only to the activity log: the progress bar disappeared without a word. It is now a notice in the app, and a notification for a search that ended while the app was in the background, as desktop KAT shows it on its status line.
+- **A key recovery the app did not finish is reported**, the next time the app starts, with the reason Android gives (a native crash and its signal, not responding, closed for memory or CPU use; Android 11 and later). A phone's GPU driver can close the app where desktop GPUs do not: when the search was on the GPU, key searches move to the CPU — the result is the same, only slower — and **Settings, KEY RECOVERY, Use the GPU** turns it back on. The report names the GPU and the phone, for an issue.
+- **A search no longer runs on with nothing to follow it.** When Android refused the search's foreground service, or the service stopped, the search went on in the background, out of sight and impossible to cancel, and no other could start; it is now cancelled and the app says why. A search that fails inside KAT's core ends with an error instead of showing "running" for good, as desktop KAT reports a failed search.
+- **KeeLoq recovery is offered as desktop KAT offers it**: for a 64-bit `KeeLoq (Unknown)` frame, and now for Microchip HCS361 / HCS362 frames no key decrypts (`Microchip-HCS36x [KeeLoq (Unknown)]`), whose code word the search takes as an HCS200's.
+- **A Fiat V1 remote whose saved key fits at a later epoch** — its counter wrapped two or more times since — gets its key back in a fraction of a second, as on desktop, instead of a full search.
+
+### Added
+
+- **The time left** on the progress line and its notification ("at most 12 min left"), measured per engine as desktop KAT does, and the GPU searching once it is up. A HiTag2 search that finds no key says so with desktop's caveat for Fiat V2 and Hitag2 RKE, whose frame layouts no real key has confirmed yet, and a FAAC SLH seed found from three frames says that a fourth press makes it certain.
+
+### Tests
+
+- On the device: a key recovery the last process did not finish is reported once, and moves the searches off the GPU when it was on it; a cancelled search ends without a notice and leaves the core free for the next one. Native: the progress reports the seeds searched of the whole range.
+
 ## [1.46.1] - 2026-12-11
 
 Recover key for Fiat V1, Fiat V2 and Renault V1 remotes, which 1.45.0 and 1.46.0 never offered, and Replay alone for a HiTag2 remote whose key KAT does not know. The receive core is KAT 1.44.2's.

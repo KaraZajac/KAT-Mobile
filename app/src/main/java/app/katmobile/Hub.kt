@@ -59,6 +59,9 @@ object Hub {
         if(vault!=null)return
         // The core's key folder: where key recovery saves and reads the user's recovered keys.
         runCatching{val dir=java.io.File(context.applicationContext.filesDir,"kat").apply{mkdirs()};log(NativeDecoder.setConfigDir(dir.absolutePath))}
+        // A key recovery the last process did not finish (the app closed during it): reported, and
+        // the GPU kept off if it was searching on it.
+        runCatching{KeyRecovery.checkLastRun(context)}
         val v=Vault(context.applicationContext);vault=v
         library=SignalLibrary(context.applicationContext)
         FlipperReports.init(context)

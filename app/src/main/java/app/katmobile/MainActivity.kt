@@ -1097,6 +1097,12 @@ internal fun captureChannel(c:Capture):String{
         if(matches("TRANSMIT "))item{Frame("TRANSMIT"){Choice("TX power",txPowerLabel(edit.txVga,edit.txAmp),TX_POWER_STEPS.map{(g,a)->txPowerLabel(g,a)},!running){label->TX_POWER_STEPS.firstOrNull{(g,a)->txPowerLabel(g,a)==label}?.let{(g,a)->edit=edit.copy(txVga=g,txAmp=a)}};Text("Replay, Send next code and the car and gate buttons (in a signal's details) transmit through the HackRF with this TX gain and RF amplifier, as desktop KAT does. Receiving pauses for a transmission. Transmit only to systems you own or may test.",color=Dim,fontSize=11.sp)}}
         if(matches("FREQUENCY HOPPING dwell interval frequencies"))item{Frame("FREQUENCY HOPPING"){Toggle("Hop",edit.hopping,!running){edit=edit.copy(hopping=it)};OutlinedTextField(edit.hopFrequencies,{edit=edit.copy(hopFrequencies=it)},label={Text("Frequencies in MHz, separated by commas")},enabled=!running,modifier=Modifier.fillMaxWidth());NumberField("Time per frequency (ms)",edit.hopDwellMs,!running){edit=edit.copy(hopDwellMs=it)};Text("Hop continuously cycles through the list at the set interval, without waiting for a signal to end. A transmission crossing a hop may be incomplete. IQ recording uses one fixed frequency.",color=Dim,fontSize=11.sp)}}
         if(matches("SIGNAL / DETECTION PSA key search"))item{Frame("SIGNAL / DETECTION"){Text("Original KAT DSP: carrier detection, channel filtering, adaptive AM/FM thresholds and pulse extraction. Bursts close after 80 ms of silence. Legacy manual detector settings do not control this pipeline.",color=Dim,fontSize=12.sp);Toggle("Show unknown signals",edit.showUnknown,!running){edit=edit.copy(showUnknown=it)};Toggle("Merge duplicates",edit.ignoreDuplicates,!running){edit=edit.copy(ignoreDuplicates=it)};Toggle("PSA key search",edit.psaKeySearch,!running){edit=edit.copy(psaKeySearch=it)};Text("An undecrypted PSA (Peugeot, Citroën) remote's key is searched in the background, as desktop KAT does: a few seconds of every core for each new remote. Its signal appears when the search ends.",color=Dim,fontSize=12.sp)}}
+        if(matches("KEY RECOVERY GPU Vulkan HiTag2 KeeLoq search"))item{Frame("KEY RECOVERY"){
+            val context=LocalContext.current
+            var gpu by remember{mutableStateOf(KeyRecovery.gpuAllowed(context))}
+            Toggle("Use the GPU",gpu,true){gpu=it;KeyRecovery.setGpuAllowed(context,it)}
+            Text(remember(gpu){KeyRecovery.gpuNote(context)},color=Dim,fontSize=12.sp)
+        }}
         if(matches("SESSION / ARCHIVE maximum quota session raw export font size keep screen on"))item{Frame("SESSION / ARCHIVE"){NumberField("Recent session limit",edit.maxCaptures,!running){edit=edit.copy(maxCaptures=it)};Toggle("Save session automatically",edit.autosave,!running){edit=edit.copy(autosave=it)};Toggle("Include RAW pulses in JSON export",edit.includeRaw,!running){edit=edit.copy(includeRaw=it)};Toggle("Keep screen on",edit.keepScreen,!running){edit=edit.copy(keepScreen=it)};NumberField("Signal text size",edit.fontSize,!running){edit=edit.copy(fontSize=it)}}}
         item{Toggle("Auto-save radio settings",look.auto,true){update(look.copy(auto=it))};Button(onClick=::save,enabled=!running,modifier=Modifier.fillMaxWidth()){Text("Save settings")};Box(Modifier.fillMaxWidth(),contentAlignment=Alignment.Center){TextButton(onClick={reset=true},enabled=!running){Text("Restore defaults",color=MaterialTheme.colorScheme.error,fontSize=12.sp)}};OutlinedButton(onClick=import,enabled=!running,modifier=Modifier.fillMaxWidth()){Text("Import KAT config.ini / RAW / FOB")};if(running)Text("Stop RX to change settings.",color=Cyan)}
 
@@ -1176,7 +1182,7 @@ internal fun captureChannel(c:Capture):String{
         mine->running?.let{r->
             Text("Recovering ${r.label} · ${r.serial}",color=Green,fontSize=12.sp)
             LinearProgressIndicator(progress={r.percent/100f},modifier=Modifier.fillMaxWidth())
-            Text("${r.percent}%  ·  ${r.engine}"+(if(r.cpuFrom>0)"  ·  CPU from ${r.cpuFrom}%" else ""),color=Dim,fontSize=11.sp,fontFamily=MeterFont)
+            Text(r.progressLine,color=Dim,fontSize=11.sp,fontFamily=MeterFont)
             OutlinedButton(onClick={KeyRecovery.cancel()}){Text("Cancel recovery")}
         }
         offer is KeyRecovery.Offer.Ready->{
@@ -1194,7 +1200,11 @@ internal fun captureChannel(c:Capture):String{
 
 @Composable private fun WhatsNew(close:()->Unit){
     AlertDialog(onDismissRequest=close,title={Text("What's new · ${BuildConfig.VERSION_NAME}")},text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)){
-        Text("Recover key for Fiat and Renault remotes",color=Green,fontWeight=FontWeight.Bold)
+        Text("Key recovery says how it ended",color=Green,fontWeight=FontWeight.Bold)
+        Text("When a search ends, the app now shows whether it found a key, as desktop KAT does, with a notification if you are elsewhere, and the progress line has the time left. If the app closes during a search, its next start says why; if the search was on the GPU, key searches move to the CPU (Settings, KEY RECOVERY, turns the GPU back on). KeeLoq recovery also takes Microchip HCS361 / HCS362 remotes.")
+        Text("New protocol and decode fixes",color=Green,fontWeight=FontWeight.Bold)
+        Text("The receive core moves to KAT 1.45.0: it adds PPA gate and garage-door remotes (decode and transmit), checks Feron frames, stops a false Holtek HT12X repeat, reads a stretched Security+ 1.0 start pulse and sends its right next code, and descrambles a Nice O-Code counter.")
+        Text("1.46.1 · Recover key for Fiat and Renault remotes",color=Green,fontWeight=FontWeight.Bold)
         Text("A Fiat V1, Fiat V2 or Renault V1 remote whose key KAT does not know now gets Recover key in its details: 1.45.0 and 1.46.0 never offered it for these. Until its key is known, it gets Replay alone: TX Lock and the other car commands sent its captured press whatever button they named.")
         Text("1.46.0 · Flipper app updates from the phone",color=Green,fontWeight=FontWeight.Bold)
         Text("Check Update, on the Flipper tab, reads the KAT Pocket Remote app on your Flipper and the official one for its firmware, verifies the official FAP's SHA-256, and installs or updates it over Bluetooth or USB OTG — no computer needed. Turn on automatic checks in Settings, FLIPPER ZERO. By AcidCooKie.")

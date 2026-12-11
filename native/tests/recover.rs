@@ -73,6 +73,10 @@ fn a_search_starts_reports_progress_and_cancels() {
     // While it runs: take() is null and progress reports it running.
     let p: serde_json::Value = serde_json::from_str(&progress(id)).unwrap();
     assert_eq!(p["running"], json!(true));
+    // What the app's time left is measured from: the seeds tried of the whole 2^32.
+    assert_eq!(p["total"], json!(1u64 << 32));
+    assert!(p["done"].as_u64().is_some_and(|d| d < 1 << 32), "{p}");
+    assert_eq!(p["engine"], json!("CPU"));
     assert!(take(id).is_none(), "a running search has no result yet");
 
     // A second search is refused while this one runs.

@@ -73,6 +73,23 @@ struct Progress {
     engine: String,
     /// Percent of the range the GPU reached before the CPU took over (0 when it did not).
     cpu_from: u8,
+    /// Candidates searched and the whole range, for the time left (desktop's "at most … left").
+    done: u64,
+    total: u64,
+    /// The GPU searching, once it is up ("Adreno (TM) 740 (Vulkan)"), for the progress line and a
+    /// report of a GPU that closed the app.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    gpu: Option<String>,
+}
+
+/// The GPU key searches run on, when it is up (never brings it up: the caller may be the UI thread).
+fn gpu_in_use() -> Option<String> {
+    #[cfg(feature = "gpu")]
+    {
+        crate::gpu::description_if_up()
+    }
+    #[cfg(not(feature = "gpu"))]
+    None
 }
 
 /// What a finished search made of the remote. The app re-decodes the remote's captures from their
@@ -234,19 +251,36 @@ pub fn start(request: &str) -> StartReply {
     }
     let result = Arc::new(Mutex::new(None));
     let sink = Arc::clone(&result);
-    let handle = std::thread::Builder::new()
-        .name("kat-recover".into())
-        .spawn(move || {
-            let finished = worker();
-            *sink.lock().unwrap_or_else(|e| e.into_inner()) = Some(finished);
-        })
-        .expect("spawn recovery thread");
+    let spawned = std::thread::Builder::new().name("kat-recover".into()).spawn(move || {
+        // A search that panics ends as an error, as desktop KAT reports a failed search thread:
+        // without this its result never came, and the app showed it running for good.
+        let finished = std::panic::catch_unwind(std::panic::AssertUnwindSafe(worker)).unwrap_or_else(|panic| Finished {
+            status: "error",
+            message: format!("Key recovery failed: {}.", panic_text(panic.as_ref())),
+            redecode: false,
+        });
+        *sink.lock().unwrap_or_else(|e| e.into_inner()) = Some(finished);
+    });
+    let handle = match spawned {
+        Ok(handle) => handle,
+        Err(e) => return StartReply { id: None, error: Some(format!("The recovery could not start: {e}")) },
+    };
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed) as i64;
-    jobs()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(id, Job { ctl, result, handle: Some(handle) });
+    let mut jobs = jobs().lock().unwrap_or_else(|e| e.into_inner());
+    // A search the app stopped following (cancelled when its service could not run, its result
+    // never taken) has ended by now (none runs): drop it.
+    jobs.retain(|_, j| j.handle.as_ref().is_some_and(|h| !h.is_finished()));
+    jobs.insert(id, Job { ctl, result, handle: Some(handle) });
     StartReply { id: Some(id), error: None }
+}
+
+/// A panic's message, for the error a failed search reports.
+fn panic_text(panic: &(dyn std::any::Any + Send)) -> String {
+    panic
+        .downcast_ref::<&str>()
+        .map(|s| (*s).to_string())
+        .or_else(|| panic.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "internal error".into())
 }
 
 fn took_label(started: Instant) -> String {
@@ -288,10 +322,42 @@ fn build_hitag2(
     let worker_ctl = Arc::clone(&ctl);
     let uid = f1.uid;
     let remote = f1.remote;
-    let worker = Box::new(move || match hell::recover_key_any(&requests, &worker_ctl) {
+    let worker = Box::new(move || {
+        // Desktop's first step for a Fiat V1 remote (`app/hitag2_bf.rs`): a key saved for it may
+        // fit at an epoch two or more counter wraps on, which the decoder's one-wrap retry misses.
+        // A sweep of the saved key's epochs (about 0.2 s) fits it again, with no search.
+        if remote == hell::Hitag2Remote::FiatV1 {
+            if let Some((key, epoch)) = crate::protocols::fiat_v1_saved_key_any_epoch(uid, f1.btn, f1.cnt as u16, f1.hop) {
+                let saved = match crate::protocols::hitag2_keys::save_key(&config_dir, uid, key, epoch) {
+                    Ok(path) => format!("saved in {}", path.display()),
+                    Err(e) => format!("not saved ({e}), usable until the app closes"),
+                };
+                return Finished {
+                    status: "found",
+                    message: format!(
+                        "Remote {uid:08X}: its saved HiTag2 key fits at Epoch {epoch} after a counter wrap, no search needed ({saved}); its captures can now send fresh codes."
+                    ),
+                    redecode: true,
+                };
+            }
+        }
+        hitag2_outcome(hell::recover_key_any(&requests, &worker_ctl), uid, remote, &config_dir, started)
+    });
+    Ok((Ctl::Hitag2(ctl), worker))
+}
+
+/// What a finished HiTag2 search made of remote `uid` (the key saved when found).
+fn hitag2_outcome(
+    outcome: hell::BruteForceOutcome,
+    uid: u32,
+    remote: hell::Hitag2Remote,
+    config_dir: &std::path::Path,
+    started: Instant,
+) -> Finished {
+    match outcome {
         hell::BruteForceOutcome::Found(found) if found.uid == uid => {
             let key = hitag2_saved_bytes(remote, found.key);
-            let saved = match crate::protocols::hitag2_keys::save_key(&config_dir, uid, key, 0) {
+            let saved = match crate::protocols::hitag2_keys::save_key(config_dir, uid, key, 0) {
                 Ok(path) => format!("saved in {}", path.display()),
                 Err(e) => format!("not saved ({e}), usable until the app closes"),
             };
@@ -320,13 +386,25 @@ fn build_hitag2(
         hell::BruteForceOutcome::Cancelled => {
             Finished { status: "cancelled", message: "Key recovery cancelled.".into(), redecode: false }
         }
-        hell::BruteForceOutcome::NotFound => Finished {
-            status: "not_found",
-            message: format!("No HiTag2 key found for remote {uid:08X}. Capture another press and try again."),
-            redecode: false,
-        },
-    });
-    Ok((Ctl::Hitag2(ctl), worker))
+        hell::BruteForceOutcome::NotFound => {
+            // Desktop's caveats: the two frame layouts no real key has confirmed yet.
+            let caveat = match remote {
+                hell::Hitag2Remote::FiatV2 => " Fiat V2's counter and button layout is not confirmed against a real key.",
+                hell::Hitag2Remote::Hitag2Rke => {
+                    " The Hitag2 RKE IV (counter and button, as Renault V1's) is not confirmed against a real remote."
+                }
+                _ => "",
+            };
+            Finished {
+                status: "not_found",
+                message: format!(
+                    "No HiTag2 key fits these presses of remote {uid:08X} (searched in {}).{caveat}",
+                    took_label(started)
+                ),
+                redecode: false,
+            }
+        }
+    }
 }
 
 fn build_keeloq(
@@ -483,10 +561,12 @@ fn build_faac(
                 None => "not saved (the remote's serial was not given)".to_string(),
             };
             let serial_txt = serial.map_or_else(|| "FAAC SLH".to_string(), |s| format!("{s:07X}"));
+            // Desktop's caution (`app/faac_bf.rs`): three frames can fit a wrong seed by chance.
+            let confirm = if total < 4 { " With three frames a wrong seed can fit by chance: capture another press to be sure." } else { "" };
             Finished {
                 status: "found",
                 message: format!(
-                    "FAAC SLH seed of remote {serial_txt} recovered in {} ({matched}/{total} frames match; {saved}); its captures decode and send now.",
+                    "FAAC SLH seed of remote {serial_txt} recovered in {} ({matched}/{total} frames match; {saved}); its captures decode and send now.{confirm}",
                     took_label(started)
                 ),
                 redecode: serial.is_some(),
@@ -510,17 +590,30 @@ fn build_faac(
 pub fn progress(id: i64) -> String {
     let guard = jobs().lock().unwrap_or_else(|e| e.into_inner());
     let Some(job) = guard.get(&id) else {
-        return serde_json::to_string(&Progress { running: false, percent: 100, engine: "CPU".into(), cpu_from: 0 })
-            .unwrap_or_default();
+        return serde_json::to_string(&Progress {
+            running: false,
+            percent: 100,
+            engine: "CPU".into(),
+            cpu_from: 0,
+            done: 0,
+            total: 0,
+            gpu: None,
+        })
+        .unwrap_or_default();
     };
     let running = job.result.lock().unwrap_or_else(|e| e.into_inner()).is_none();
     let (done, total, engine, cpu_from) = job.ctl.progress();
-    let percent = if running { ((done * 100 / total.max(1)) as u8).min(99) } else { 100 };
+    let total = total.max(1);
+    let done = done.min(total);
+    let percent = if running { ((done * 100 / total) as u8).min(99) } else { 100 };
     serde_json::to_string(&Progress {
         running,
         percent,
         engine: engine_label(engine),
-        cpu_from: (cpu_from * 100 / total.max(1)) as u8,
+        cpu_from: (cpu_from.min(total) * 100 / total) as u8,
+        done,
+        total,
+        gpu: if matches!(engine, key_search::ENGINE_GPU | key_search::ENGINE_GPU_STARTING) { gpu_in_use() } else { None },
     })
     .unwrap_or_default()
 }
@@ -569,21 +662,36 @@ pub extern "system" fn Java_app_katmobile_NativeRecover_nativeStart(mut env: JNI
     env.new_string(json).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
 }
 
+// A panic must not leave these functions: across the JNI boundary it aborts the app.
+
 #[no_mangle]
 pub extern "system" fn Java_app_katmobile_NativeRecover_nativeProgress(env: JNIEnv, _class: JClass, id: jlong) -> jstring {
-    let json = progress(id);
+    let Ok(json) = std::panic::catch_unwind(|| progress(id)) else {
+        return std::ptr::null_mut();
+    };
     env.new_string(json).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
 }
 
 #[no_mangle]
 pub extern "system" fn Java_app_katmobile_NativeRecover_nativeCancel(_env: JNIEnv, _class: JClass, id: jlong) {
-    cancel(id);
+    let _ = std::panic::catch_unwind(|| cancel(id));
+}
+
+/// Keep the key searches off the GPU until the app's process ends ([`crate::gpu::give_up`]): the
+/// app asks for it when its GPU closed the app during a search, or the user turned the GPU off.
+#[no_mangle]
+pub extern "system" fn Java_app_katmobile_NativeRecover_nativeAvoidGpu(mut env: JNIEnv, _class: JClass, why: JString) {
+    let why: String = env.get_string(&why).map(Into::into).unwrap_or_default();
+    #[cfg(feature = "gpu")]
+    let _ = std::panic::catch_unwind(|| crate::gpu::give_up(&why));
+    #[cfg(not(feature = "gpu"))]
+    let _ = why;
 }
 
 #[no_mangle]
 pub extern "system" fn Java_app_katmobile_NativeRecover_nativeTake(env: JNIEnv, _class: JClass, id: jlong) -> jstring {
-    match take(id) {
-        Some(json) => env.new_string(json).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut()),
-        None => std::ptr::null_mut(),
+    match std::panic::catch_unwind(|| take(id)) {
+        Ok(Some(json)) => env.new_string(json).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut()),
+        _ => std::ptr::null_mut(),
     }
 }

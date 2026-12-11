@@ -18,8 +18,10 @@ object NativeRecover {
     /** What [start] returns: the running search's id, or a user-facing reason it could not start. */
     data class Start(val id: Long?, val error: String?)
 
-    /** A running search's progress (0..=99 while running, 100 when done). */
-    data class Progress(val running: Boolean = false, val percent: Int = 0, val engine: String = "CPU", val cpu_from: Int = 0)
+    /** A running search's progress (0..=99 while running, 100 when done); [done] of [total]
+     * candidates, for the time left; the [gpu] searching, once it is up. */
+    data class Progress(val running: Boolean = false, val percent: Int = 0, val engine: String = "CPU", val cpu_from: Int = 0,
+        val done: Long = 0, val total: Long = 0, val gpu: String? = null)
 
     /** A finished search: "found" | "not_found" | "cancelled" | "error", a message, and whether the
      * app should re-decode the remote's captures (a key was saved). */
@@ -40,13 +42,14 @@ object NativeRecover {
             "frames" to frames,
         ))
         return runCatching {
-            val o = JsonParser.parseString(nativeStart(request)).asJsonObject
+            val o = JsonParser.parseString(nativeStart(request) ?: return Start(null, "The recovery could not start")).asJsonObject
             Start(o["id"]?.takeIf { it.isJsonPrimitive }?.asLong, o["error"]?.takeIf { it.isJsonPrimitive }?.asString)
         }.getOrElse { Start(null, it.message ?: "The recovery could not start") }
     }
 
-    fun progress(id: Long): Progress =
-        runCatching { gson.fromJson(nativeProgress(id), Progress::class.java) }.getOrDefault(Progress())
+    /** The search's progress, or null when the core could not say (the last one stands). */
+    fun progress(id: Long): Progress? =
+        runCatching { nativeProgress(id)?.let { gson.fromJson(it, Progress::class.java) } }.getOrNull()
 
     fun cancel(id: Long) { runCatching { nativeCancel(id) } }
 
@@ -54,8 +57,12 @@ object NativeRecover {
     fun take(id: Long): Result? =
         runCatching { nativeTake(id)?.let { gson.fromJson(it, Result::class.java) } }.getOrNull()
 
-    @JvmStatic private external fun nativeStart(request: String): String
-    @JvmStatic private external fun nativeProgress(id: Long): String
+    /** Keep key searches off the GPU until the app restarts (a GPU driver that closed the app). */
+    fun avoidGpu(why: String) { if (NativeDecoder.available) runCatching { nativeAvoidGpu(why) } }
+
+    @JvmStatic private external fun nativeStart(request: String): String?
+    @JvmStatic private external fun nativeProgress(id: Long): String?
     @JvmStatic private external fun nativeCancel(id: Long)
     @JvmStatic private external fun nativeTake(id: Long): String?
+    @JvmStatic private external fun nativeAvoidGpu(why: String)
 }

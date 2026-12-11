@@ -178,13 +178,14 @@ class AppTest {
     }
     @Test fun nativeCatalogContainsTheWholeDesktopRegistry(){
         assertTrue("Native KAT core unavailable: ${NativeDecoder.loadProblem}",NativeDecoder.available)
-        assertEquals(170,NativeDecoder.protocols.size)
+        assertEquals(171,NativeDecoder.protocols.size)
         assertTrue(NativeDecoder.protocols.any{it.name=="VAG"})
         assertTrue(NativeDecoder.protocols.any{it.name=="Princeton"})
         assertTrue(NativeDecoder.protocols.any{it.name=="HT680"})
+        assertTrue(NativeDecoder.protocols.any{it.name=="PPA"})
         compose.onNodeWithContentDescription("Settings",useUnmergedTree=true).performClick()
         compose.onNodeWithText("View supported protocols").performClick()
-        capture("05-protocols");compose.onNodeWithText("KAT RX · 170").assertExists()
+        capture("05-protocols");compose.onNodeWithText("KAT RX · 171").assertExists()
     }
     @Test fun nativeCoreRecognizesSyntheticIqInsteadOfOnlyListingProtocols(){
         assertTrue(NativeDecoder.available)
@@ -292,6 +293,58 @@ class AppTest {
         assertTrue(KeyRecovery.offer(known,listOf(known)) is KeyRecovery.Offer.None)
         val sendable=NativeTx.actions(known.decode)
         assertTrue("$sendable",sendable.encodes&&sendable.key_known&&sendable.buttons.size==4)
+    }
+    /** A key recovery the app's last process did not finish (a phone's GPU driver can close the app
+     * where desktop GPUs do not) is reported at the next start; if the GPU was searching, key searches
+     * move to the CPU until Settings turn it back on. Reported once. */
+    @Test fun aKeyRecoveryTheAppDidNotFinishIsReported(){
+        val ctx=InstrumentationRegistry.getInstrumentation().targetContext
+        val prefs=ctx.getSharedPreferences("key_recovery",android.content.Context.MODE_PRIVATE)
+        fun plant(kind:String,label:String,serial:String,engine:String,gpu:String)=prefs.edit().putString("running",
+            """{"kind":"$kind","label":"$label","serial":"$serial","engine":"$engine","gpu":"$gpu","started":${System.currentTimeMillis()-1000}}""").commit()
+        try{
+            plant("hitag2","HiTag2 key","5EED0F51","GPU","Test GPU (Vulkan)")
+            compose.runOnIdle{KeyRecovery.checkLastRun(ctx)}
+            assertTrue(Hub.notice.value,Hub.notice.value.contains("HiTag2 key recovery of remote 5EED0F51 on the GPU (Test GPU (Vulkan))"))
+            assertTrue(Hub.notice.value,Hub.notice.value.contains("now runs on the CPU"))
+            assertFalse(KeyRecovery.gpuAllowed(ctx))
+            assertTrue(KeyRecovery.gpuNote(ctx),KeyRecovery.gpuNote(ctx).startsWith("Off since a key recovery on the GPU closed the app"))
+            compose.runOnIdle{Hub.notice.value="";KeyRecovery.checkLastRun(ctx)}
+            assertEquals("reported once","",Hub.notice.value)
+            // On the CPU: reported, and the GPU setting is left as it is.
+            KeyRecovery.setGpuAllowed(ctx,true)
+            plant("jlr","JLR car key","ABCD","CPU","")
+            compose.runOnIdle{KeyRecovery.checkLastRun(ctx)}
+            assertTrue(Hub.notice.value,Hub.notice.value.contains("closed during the JLR car key recovery of remote ABCD:"))
+            assertTrue(KeyRecovery.gpuAllowed(ctx))
+        }finally{prefs.edit().clear().commit();compose.runOnIdle{Hub.notice.value=""}}
+    }
+    /** A search the user cancels ends without a notice, leaves nothing running in the core (another
+     * can start) and nothing for the next start to report. */
+    @Test fun aCancelledKeyRecoveryEndsQuietly(){
+        val ctx=InstrumentationRegistry.getInstrumentation().targetContext
+        val prefs=ctx.getSharedPreferences("key_recovery",android.content.Context.MODE_PRIVATE)
+        val frames=listOf("0123456711111111","0123456722222222","0123456733333333").map{NativeRecover.Frame("FAAC SLH",it,null,64)}
+        val candidate=KeyRecovery.Candidate("faac","FAAC SLH seed","0123456",emptySet(),frames)
+        try{
+            var error:String?="not started"
+            compose.runOnIdle{error=KeyRecovery.start(ctx,candidate)}
+            assertNull(error)
+            assertNotNull("kept while it runs",prefs.getString("running",null))
+            compose.waitUntil(10000){KeyRecovery.running.value?.progressLine?.contains("%  ·  CPU")==true}
+            KeyRecovery.cancel()
+            compose.waitUntil(30000){KeyRecovery.running.value==null}
+            assertEquals("",Hub.notice.value)
+            assertNull(prefs.getString("running",null))
+            assertTrue(Hub.logs.value.last(),Hub.logs.value.last().endsWith("Seed recovery cancelled."))
+            // The core is free for the next search (once the cancelled one has stopped).
+            var again:String?="not started"
+            val until=System.currentTimeMillis()+10000
+            while(System.currentTimeMillis()<until){compose.runOnIdle{again=KeyRecovery.start(ctx,candidate)};if(again==null)break;Thread.sleep(200)}
+            assertNull(again)
+            KeyRecovery.cancel()
+            compose.waitUntil(30000){KeyRecovery.running.value==null}
+        }finally{KeyRecovery.cancel();prefs.edit().clear().commit();compose.runOnIdle{Hub.notice.value=""}}
     }
     @Test fun transmitControlsFollowTheRemoteAndNeedAHackRf(){
         val gate=Capture(protocol="KeeLoq",frequency=433_920_000,modulation="AM",source="Test",pulses=listOf(Pulse(true,400),Pulse(false,800))).withDecode(doorhan)
