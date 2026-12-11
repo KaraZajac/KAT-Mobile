@@ -18,7 +18,10 @@ public final class Wire {
     public static byte[] bytes(int field,byte[] value) {return cat(varint(((long)field<<3)|2),varint(value.length),value);}
     public static byte[] str(int field,String value) {return bytes(field,value.getBytes(StandardCharsets.UTF_8));}
     public static byte[] frame(int id,int kind,byte[] payload) {
-        byte[] body=cat(num(1,id),bytes(kind,payload));return cat(varint(body.length),body);
+        return frame(id,kind,payload,false);
+    }
+    public static byte[] frame(int id,int kind,byte[] payload,boolean hasNext) {
+        byte[] body=cat(num(1,id),hasNext?num(3,1):new byte[0],bytes(kind,payload));return cat(varint(body.length),body);
     }
     public static Map<Integer,Object> fields(byte[] b) {
         Reader r=new Reader(b);Map<Integer,Object> out=new HashMap<>();

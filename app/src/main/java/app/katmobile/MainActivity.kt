@@ -221,7 +221,7 @@ class MainActivity:ComponentActivity(){
     val look=LocalLook.current
     val update=LocalUpdate.current
     val devicesOpen by PocketBle.devicePicker.collectAsStateWithLifecycle()
-    if(devicesOpen) RemoteDevices(context as ComponentActivity)
+
     var showBleAlerts by rememberSaveable { mutableStateOf(false) }
     if(showBleAlerts) AlertDialog(onDismissRequest={showBleAlerts=false},title={Text("Detection alerts")},text={Column {
         Toggle("Detection sound",look.sound,true){update(look.copy(sound=it))}
@@ -241,6 +241,8 @@ class MainActivity:ComponentActivity(){
     var radios by remember{mutableStateOf(SdrDevices.devices(manager))}
     val sdrRadios=radios.filterNot(SdrDevices::isFlipper)
     val usbFlipper=radios.firstOrNull(SdrDevices::isFlipper)
+    var companionCheck by rememberSaveable { mutableStateOf(false) }
+
     val btReady by PocketBle.ready.collectAsStateWithLifecycle()
     val attached=sdrRadios.isNotEmpty()
     fun refreshRadios(){radios=SdrDevices.devices(manager)}
@@ -304,6 +306,40 @@ class MainActivity:ComponentActivity(){
         }
     }
     var bluetooth by rememberSaveable { mutableStateOf(PocketBle.active.value) }
+    val fapPrefs = remember { context.getSharedPreferences("flipper_updates", 0) }
+    var autoFap by remember { mutableStateOf(fapPrefs.getBoolean("auto", false)) }
+    var updateDevice by remember { mutableStateOf<android.bluetooth.BluetoothDevice?>(null) }
+    var pickingUpdate by remember { mutableStateOf(false) }
+    var automaticCheck by remember { mutableStateOf(false) }
+    var resumeConnection by remember { mutableStateOf(false) }
+    val updateIdle = !pocketActive && !status.running && !status.transmitting && !offline && tab != 6
+    var checkedUsb by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(autoFap, usbFlipper?.deviceName, bluetooth, updateIdle, tab, companionCheck) {
+        if (!autoFap || usbFlipper == null) checkedUsb = null
+        else if (!bluetooth && tab == 5 && updateIdle && !companionCheck && checkedUsb != usbFlipper.deviceName) {
+            checkedUsb = usbFlipper.deviceName
+            automaticCheck = true
+            updateDevice = null
+            companionCheck = true
+        }
+    }
+    if (devicesOpen) RemoteDevices(context as ComponentActivity, pickingUpdate, onRemote = { device ->
+        PocketBle.devicePicker.value = false
+        if (pickingUpdate || autoFap && updateIdle) {
+            resumeConnection = !pickingUpdate
+            automaticCheck = !pickingUpdate
+            updateDevice = device
+            companionCheck = true
+        } else PocketBle.connect(context, device, true)
+        pickingUpdate = false
+    }, onClose = { pickingUpdate = false })
+    if (companionCheck) CompanionCheck(if (updateDevice == null) usbFlipper else null, updateDevice, automaticCheck) {
+        companionCheck = false
+        if (resumeConnection) updateDevice?.let { PocketBle.connect(context as ComponentActivity, it, true) }
+        resumeConnection = false
+        updateDevice = null
+    }
+
     var longRxListening by rememberSaveable { mutableStateOf<Boolean?>(null) }
     var longRxSetup by remember { mutableStateOf(false) }
     var modeNotice by remember { mutableStateOf<String?>(null) }
@@ -668,9 +704,17 @@ class MainActivity:ComponentActivity(){
                 item { Frame("FLIPPER ZERO") {
                     val busy=pocketActive || status.running || status.transmitting || offline
                     val connected=if(bluetooth) btReady || (pocketActive && flipperLive) else usbReady
-                    Row(horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+                    Row(horizontalArrangement=Arrangement.spacedBy(4.dp), verticalAlignment=Alignment.CenterVertically) {
                         FilterChip(selected=!bluetooth,onClick={bluetooth=false},enabled=!busy,label={Text("USB cable")})
                         FilterChip(selected=bluetooth,onClick={bluetooth=true},enabled=!busy,label={Text("Bluetooth")})
+                        OutlinedButton(enabled=!busy, onClick={
+                            automaticCheck=false
+                            updateDevice=null
+                            if(bluetooth){ pickingUpdate=true; choosePocket() } else companionCheck=true
+                        }, contentPadding=PaddingValues(horizontal=8.dp)) {
+                            Icon(Icons.Outlined.Refresh,null,Modifier.size(16.dp),tint=Cyan)
+                            Text("Check Update",Modifier.padding(start=4.dp),fontSize=12.sp)
+                        }
                     }
                     val radioLabel=status.flipperRxRadio.takeIf{
                         connected && ((bluetooth && pocketActive) || (!bluetooth && flipperLive && !pocketActive))
@@ -728,7 +772,7 @@ class MainActivity:ComponentActivity(){
                         }){Text(if(recording.active)"Stop recording" else "Record")}
                     }
                     if(bluetooth) Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(4.dp)){
-                        FlipperTool("Devices",Icons.Outlined.Bluetooth,!pocketActive,Modifier.weight(1f),choosePocket)
+                        FlipperTool("Devices",Icons.Outlined.Bluetooth,!pocketActive,Modifier.weight(1f)){pickingUpdate=false;choosePocket()}
                         FlipperTool("RAW files",Icons.Outlined.FolderOpen,true,Modifier.weight(1f)){files=true}
                         FlipperTool("Alerts",Icons.Outlined.VolumeUp,true,Modifier.weight(1f)){showBleAlerts=true}
                         FlipperTool("Reset",Icons.Outlined.RestartAlt,true,Modifier.weight(1f)){resetFlipper=true}
@@ -813,7 +857,7 @@ class MainActivity:ComponentActivity(){
             }
             2->Archive(status) { file, share -> shareRecording = share; recordingSheet = file.path }
             4->AboutPage{updateCheck++}
-            3->Settings(s,status.running||offline,{import.launch(arrayOf("*/*"))},probeFlipper,{updateCheck++}){quick=true}
+            3->Settings(s,status.running||offline,{import.launch(arrayOf("*/*"))},probeFlipper,{updateCheck++},autoFap,{autoFap=it; fapPrefs.edit().putBoolean("auto",it).apply()}){quick=true}
         } } }
         if(wide&&tab==0)Column(Modifier.width(310.dp).fillMaxHeight()){
             Text("LIVE CAPTURES",color=Cyan,fontFamily=MeterFont,fontSize=12.sp,modifier=Modifier.padding(bottom=12.dp))
@@ -959,7 +1003,7 @@ internal fun captureChannel(c:Capture):String{
     }
 }
 
-@Composable private fun Settings(s:RadioSettings,running:Boolean,import:()->Unit,probeFlipper:()->Unit,checkUpdate:()->Unit,appearance:()->Unit){
+@Composable private fun Settings(s:RadioSettings,running:Boolean,import:()->Unit,probeFlipper:()->Unit,checkUpdate:()->Unit,autoFap:Boolean,setAutoFap:(Boolean)->Unit,appearance:()->Unit){
     var edit by remember(s){mutableStateOf(s)}
     var frequency by remember(s){mutableStateOf((s.frequency/1e6).toString())}
     var catalog by remember{mutableStateOf(false)}
@@ -1022,7 +1066,9 @@ internal fun captureChannel(c:Capture):String{
             Toggle("Bias-Tee (~4.5 V DC)",edit.rtlBiasTee,!running){edit=edit.copy(rtlBiasTee=it)}
             Text("Direct USB OTG for RTL2832U dongles with R820T / R820T2 / R828D tuners (including RTL-SDR Blog V3/V4). Keep Bias-Tee OFF unless powering an active LNA/antenna; DC-shorted antennas may damage the dongle.",color=Dim,fontSize=11.sp)
         }}
-        if(matches("FLIPPER ZERO auto export file name prefix date time test compare folder receptions external probe unknown protocols USB Bluetooth spectrum display scale peak sensitivity gain pulses RSSI recording background screen locked notify notification vibration modulation preset AM FM FSK F4 Ford Jaguar"))item{Frame("FLIPPER ZERO",Modifier.testTag("flipper-settings")){
+        if(matches("FLIPPER ZERO updates auto export file name prefix date time test compare folder receptions external probe unknown protocols USB Bluetooth spectrum display scale peak sensitivity gain pulses RSSI recording background screen locked notify notification vibration modulation preset AM FM FSK F4 Ford Jaguar"))item{Frame("FLIPPER ZERO",Modifier.testTag("flipper-settings")){
+            Toggle("Check for Flipper updates automatically",autoFap,true,setAutoFap)
+            Text("Check KAT Pocket Remote when connecting via Bluetooth or opening Flipper with USB attached.",color=Dim,fontSize=12.sp)
             Choice("Receive (one radio)",if(edit.flipperFm) "FM" else "AM",listOf("AM","FM"),!running){edit=edit.copy(flipperFm=it=="FM")}
             Choice("AM preset",FlipperPresets.label(edit.flipperAmPreset),FlipperPresets.AM.map(FlipperPresets::label),!running){l->edit=edit.copy(flipperAmPreset=FlipperPresets.AM.first{FlipperPresets.label(it)==l})}
             Choice("FM preset",FlipperPresets.label(edit.flipperFmPreset),FlipperPresets.FM.map(FlipperPresets::label),!running){l->edit=edit.copy(flipperFmPreset=FlipperPresets.FM.first{FlipperPresets.label(it)==l})}
@@ -1364,13 +1410,13 @@ internal fun captureChannel(c:Capture):String{
 }
 
 @android.annotation.SuppressLint("MissingPermission")
-@Composable private fun RemoteDevices(activity:ComponentActivity){
+@Composable private fun RemoteDevices(activity:ComponentActivity, forUpdate:Boolean, onRemote:(android.bluetooth.BluetoothDevice)->Unit, onClose:()->Unit){
     val adapter=activity.getSystemService(android.bluetooth.BluetoothManager::class.java)?.adapter
     val devices=remember { adapter?.bondedDevices.orEmpty().filter{it.name.orEmpty().contains("Flipper",true)}.sortedBy{it.name} }
     var picked by remember { mutableStateOf<android.bluetooth.BluetoothDevice?>(null) }
     val prefs=remember { activity.getSharedPreferences("flipper_connections",0) }
     var otherFirmware by remember(picked) { mutableStateOf(false) }
-    val close={PocketBle.devicePicker.value=false}
+    val close={PocketBle.devicePicker.value=false;onClose()}
     AlertDialog(onDismissRequest=close,icon={Icon(Icons.Outlined.Bluetooth,null,tint=Cyan)},
         title={Text(picked?.name ?: "Flipper devices")},text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(6.dp)){
             val device=picked
@@ -1380,9 +1426,9 @@ internal fun captureChannel(c:Capture):String{
                     Icon(Icons.Outlined.Sensors,null);Text(d.name,Modifier.weight(1f).padding(start=8.dp));Icon(Icons.Outlined.ChevronRight,null)
                 }}
             }else{
-                Text("Open KAT Pocket Remote on the Flipper to connect.",color=Dim)
-                Button(onClick={PocketBle.connect(activity,device,true)},modifier=Modifier.fillMaxWidth()){Text("Connect Remote")}
-                TextButton(onClick={otherFirmware=!otherFirmware}){Text(if(otherFirmware) "Hide firmware options" else "Other firmware options")}
+                Text(if(forUpdate) "Return the Flipper to its home screen to check KAT Pocket Remote." else "Open KAT Pocket Remote on the Flipper to connect.",color=Dim)
+                Button(onClick={onRemote(device)},modifier=Modifier.fillMaxWidth()){Text(if(forUpdate) "Connect and check" else "Connect Remote")}
+                if(!forUpdate) TextButton(onClick={otherFirmware=!otherFirmware}){Text(if(otherFirmware) "Hide firmware options" else "Other firmware options")}
                 if(otherFirmware){
                     Text("For a Flipper running the full KAT Pocket 0.5 firmware. If KAT Pocket Remote is open, use Connect Remote above.",color=Dim)
                     OutlinedButton(onClick={PocketBle.connect(activity,device,false)},modifier=Modifier.fillMaxWidth()){Text("Connect to Pocket firmware")}
