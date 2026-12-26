@@ -421,17 +421,17 @@ internal class PanelNavigation(returning:Boolean){
 
 @Composable private fun LcdDisplay(modifier:Modifier,bitmap:Bitmap?,current:ScreenSession?,busy:Boolean,onTap:(Int)->Unit){
     val tap by rememberUpdatedState(onTap)
-                Box(modifier.clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.surfaceVariant)
-                    .pointerInput(current,busy){detectTapGestures(onTap={tap(4)},onLongPress={tap(5)})}
-                    .pointerInput(current,busy){
-                        var d=Offset.Zero
-                        detectDragGestures(onDragStart={d=Offset.Zero},onDragEnd={
-                            if(d.getDistance()>14.dp.toPx())tap(if(abs(d.x)>abs(d.y))if(d.x>0)2 else 3 else if(d.y>0)1 else 0)
-                        }){event,change->event.consume();d+=change}
-                    },contentAlignment=Alignment.Center){
-                    if(bitmap!=null)Image(bitmap.asImageBitmap(),"Flipper display",Modifier.fillMaxSize(),filterQuality=FilterQuality.None)
-                    else Text("Screen preview")
-                }
+    Box(modifier.clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.surfaceVariant)
+        .pointerInput(current,busy){detectTapGestures(onTap={tap(4)},onLongPress={tap(5)})}
+        .pointerInput(current,busy){
+            var d=Offset.Zero
+            detectDragGestures(onDragStart={d=Offset.Zero},onDragEnd={
+                if(d.getDistance()>14.dp.toPx())tap(if(abs(d.x)>abs(d.y))if(d.x>0)2 else 3 else if(d.y>0)1 else 0)
+            }){event,change->event.consume();d+=change}
+        },contentAlignment=Alignment.Center){
+        if(bitmap!=null)Image(bitmap.asImageBitmap(),"Flipper display",Modifier.fillMaxSize(),filterQuality=FilterQuality.None)
+        else Text("Screen preview")
+    }
 }
 
 // Configuration can arrive before the decor view gets its new system insets.
