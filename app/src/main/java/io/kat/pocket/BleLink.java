@@ -18,6 +18,16 @@ public final class BleLink implements RpcPipe.Transport {
     private static final UUID CCC=UUID.fromString("00002902-0000-1000-8000-00805f9b34fb");
     private volatile boolean draining;
     private volatile long lastChunk;
+    /** The receive buffer the other end named when the link opened: the Flipper's own service has 1024 bytes, KAT Pocket Remote 128. */
+    private volatile int window;
+    /** Whether KAT Pocket Remote is probably at the other end: it takes the place of the Flipper's own service while it is open. */
+    public boolean remoteLikely(){return window==128;}
+    /** Whether KAT Pocket Remote answers. Ask the Flipper's own service first ([RpcPipe.ping]) where it may be that one: a
+     * Remote command ends its session, while the Remote skips what is not its own. */
+    public boolean remoteAnswers(){
+        try{remoteCommand('H');return true;}
+        catch(Exception silent){return false;}
+    }
     // Android can keep the BLE link alive across an APK update. A previous
     // screen subscription may therefore resume in the middle of a frame.
     public void openSystem(BluetoothDevice device) throws Exception {
@@ -253,6 +263,7 @@ public final class BleLink implements RpcPipe.Transport {
         gatt.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH);
         subscribe(tx,true);subscribe(flow,false);
         begin(Step.READ);if(!gatt.readCharacteristic(flow))throw new IllegalStateException("Flow control unavailable");await(8);
+        synchronized(creditLock){window=credit;}
     }
     @Override public void send(byte[] data)throws Exception {
         write(data,false);

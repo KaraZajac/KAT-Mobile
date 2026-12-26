@@ -81,9 +81,13 @@ internal class PanelNavigation(returning:Boolean){
     fun back(){page=if(page==PanelPage.SCREEN)origin else PanelPage.FLIPPER}
 }
 
+/**
+ * The Flipper over its own Bluetooth service: the installed Pocket Remote, and its screen. [autoCheck]: ask GitHub for a
+ * newer Remote without a tap (Settings, FLIPPER ZERO). [remote]: Pocket Remote is open on the Flipper; connect to it.
+ */
 @SuppressLint("MissingPermission")
 @Composable internal fun FlipperScreen(activity:ComponentActivity,device:BluetoothDevice,
-    returning:Boolean,nav:PanelNavigation,close:()->Unit,files:()->Unit,launch:()->Unit){
+    returning:Boolean,nav:PanelNavigation,autoCheck:Boolean,close:()->Unit,files:()->Unit,launch:()->Unit,remote:()->Unit){
     val scope=rememberCoroutineScope()
     val owner=LocalLifecycleOwner.current
     var session by remember{mutableStateOf<ScreenSession?>(null)}
@@ -99,6 +103,9 @@ internal class PanelNavigation(returning:Boolean){
     var notice by remember{mutableStateOf("")}
     var inspecting by remember{mutableStateOf(true)}
     var checkId by remember{mutableIntStateOf(0)}
+    /** A tap asked for a look on GitHub, until that look has ended. */
+    var asked by remember{mutableStateOf(false)}
+    fun look(){asked=true;checkId++}
     val prefs=remember{activity.getSharedPreferences("flipper_connections",0)}
     var color by remember{mutableIntStateOf(prefs.getInt("lcd",0).coerceIn(0,2))}
     val palette=listOf(0xffffb057.toInt(),0xff81ede4.toInt(),0xffeff3ef.toInt())
@@ -123,17 +130,23 @@ internal class PanelNavigation(returning:Boolean){
         PocketBle.active.first{!it}
         if(returning)delay(900)
         var error=""
-        for(i in 0 until if(returning)12 else 3){
+        val began=android.os.SystemClock.elapsedRealtime()
+        var tries=0
+        while(true){
             ensureActive()
             val s=ScreenSession(BleLink(activity.applicationContext))
             var connected=false
+            var peer=FlipperPeer.NONE
             val lost=CompletableDeferred<Unit>()
             s.link.onLost=java.util.function.Consumer{lost.complete(Unit)}
             try{
-                s.serial{
+                peer=s.serial{
                     s.link.openSystem(device)
-                    check(s.link.rpc.rpc(5,byteArrayOf())==0)
+                    // Not the Remote on the way back from it: a command makes it show "Connected · OK: End" on the
+                    // Flipper, where it is to be closed with Back.
+                    flipperPeer(!returning && tries==0 && s.link.remoteLikely(),{s.link.rpc.ping(2500)},{!returning && s.link.remoteAnswers()})
                 }
+                check(peer==FlipperPeer.SYSTEM){if(peer==FlipperPeer.REMOTE)"Pocket Remote is open" else "The Flipper does not answer"}
                 connected=true
                 session=s
                 status="Connected · System Bluetooth"
@@ -150,10 +163,13 @@ internal class PanelNavigation(returning:Boolean){
             }
             if(nav.page==PanelPage.FLIPPER){close();return@LaunchedEffect}
             if(connected || busy)break
+            val step=nextStep(peer,returning,++tries,android.os.SystemClock.elapsedRealtime()-began)
+            if(step==NextStep.TO_REMOTE){remote();return@LaunchedEffect}
+            if(step!=NextStep.AGAIN)break
             delay(if(returning)1700 else 950)
         }
         failed=true
-        status=error+". Exit any open companion on the Flipper, then retry."
+        status=error+". Return to the Flipper's home screen, then reconnect."
     }
     var checked by remember(session){mutableIntStateOf(-1)}
     val current=session
@@ -185,11 +201,18 @@ internal class PanelNavigation(returning:Boolean){
             val info=s.serial{CompanionStorage.inspect(s.link.rpc)}
             installed=info
             inspecting=false
+            if(!autoCheck && !asked){
+                // Nothing leaves the phone without the setting or a tap.
+                checked=checkId
+                notice=if(info.current==null)"" else "Tap Update to look for a newer one on GitHub."
+                return@LaunchedEffect
+            }
             notice="Checking official release on GitHub…"
             val pkg=CompanionPackage.fetch(UpdateFeed.fetch(),info.firmware)
             if(busy || installed!=info)return@LaunchedEffect
             val manifest=pkg.second
             checked=checkId
+            asked=false
             notice=when(remoteOffer(info,manifest)){
                 RemoteOffer.INCOMPATIBLE -> "Incompatible release · installation blocked"
                 RemoteOffer.CURRENT -> "Up to date · "+info.firmware.directory
@@ -199,7 +222,7 @@ internal class PanelNavigation(returning:Boolean){
                 }
             }
         }catch(e:CancellationException){throw e}
-        catch(e:Exception){inspecting=false;notice="Check unavailable · "+(e.message?:"Try again later")}
+        catch(e:Exception){inspecting=false;asked=false;notice="Check unavailable · "+(e.message?:"Try again later")}
     }
     fun finish(next:()->Unit){
         if(busy)return
@@ -305,6 +328,7 @@ internal class PanelNavigation(returning:Boolean){
                     if(inspecting)LinearProgressIndicator(Modifier.fillMaxWidth())
                     if(installed!=null && installed?.current==null){
                         Text("Install Pocket Remote to start RX. Screen works without it.",style=MaterialTheme.typography.bodyMedium)
+                        if(update==null && !inspecting)FilledTonalButton(enabled=!busy && !asked,onClick={look()}){Text("Get Pocket Remote from GitHub")}
                     }
                     val bundle=update
                     val before=installed
@@ -350,7 +374,7 @@ internal class PanelNavigation(returning:Boolean){
                     Text("TOOLS",fontSize=11.sp,letterSpacing=1.5.sp,color=Dim,modifier=Modifier.padding(top=10.dp))
                     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
                         FlipperTool("Screen",Icons.Outlined.Smartphone,!busy&&!inspecting,Modifier.weight(1f)){nav.showScreen()}
-                        FlipperTool("Update",Icons.Outlined.Refresh,!busy&&!inspecting,Modifier.weight(1f)){checkId++}
+                        FlipperTool("Update",Icons.Outlined.Refresh,!busy&&!inspecting&&!asked,Modifier.weight(1f)){look()}
                         FlipperTool("RAW files",Icons.Outlined.FolderOpen,!busy&&!inspecting,Modifier.weight(1f)){finish(files)}
                     }
                     }

@@ -63,6 +63,55 @@ class FlipperFlowTest {
         assertFalse(usb.copy(usbPresent=false).canReceive)
     }
 
+    /** Who is asked, in this order; and who is found. */
+    private fun asked(likely:Boolean,system:Boolean,remote:Boolean):Pair<FlipperPeer,String>{
+        var order=""
+        return flipperPeer(likely,{order+="S";system},{order+="R";remote}) to order
+    }
+    @Test fun theLikelyOneIsAskedFirst(){
+        // A Remote command ends the session of the Flipper's own service: it never gets one when it answers.
+        assertEquals(FlipperPeer.SYSTEM to "S",asked(false,system=true,remote=false))
+        assertEquals(FlipperPeer.REMOTE to "SR",asked(false,system=false,remote=true))
+        assertEquals(FlipperPeer.REMOTE to "R",asked(true,system=false,remote=true))
+        assertEquals(FlipperPeer.SYSTEM to "RS",asked(true,system=true,remote=false))
+        assertEquals(FlipperPeer.NONE to "SR",asked(false,system=false,remote=false))
+        assertEquals(FlipperPeer.NONE to "RS",asked(true,system=false,remote=false))
+    }
+    @Test fun connectGoesOnToAnOpenRemote(){
+        assertEquals(NextStep.OPEN,nextStep(FlipperPeer.SYSTEM,false,1,0))
+        assertEquals(NextStep.TO_REMOTE,nextStep(FlipperPeer.REMOTE,false,1,3000))
+        assertEquals(NextStep.AGAIN,nextStep(FlipperPeer.NONE,false,2,9000))
+        assertEquals(NextStep.GIVE_UP,nextStep(FlipperPeer.NONE,false,3,20_000))
+    }
+    @Test fun screenWaitsUntilTheRemoteIsClosed(){
+        // The way back from the Remote: it is still open until Back is pressed on the Flipper, however many tries that takes.
+        assertEquals(NextStep.AGAIN,nextStep(FlipperPeer.REMOTE,true,40,RETURN_WAIT_MS-1))
+        assertEquals(NextStep.AGAIN,nextStep(FlipperPeer.NONE,true,40,RETURN_WAIT_MS-1))
+        assertEquals(NextStep.GIVE_UP,nextStep(FlipperPeer.REMOTE,true,41,RETURN_WAIT_MS))
+        assertEquals(NextStep.OPEN,nextStep(FlipperPeer.SYSTEM,true,41,RETURN_WAIT_MS))
+    }
+    @Test fun aPingEndsWithoutAnAnswer(){
+        lateinit var rpc:RpcPipe
+        rpc=RpcPipe{data->
+            val msg=Wire.fields(Wire.Frames().feed(data).single())
+            assertTrue("the Flipper's own ping",msg.containsKey(5))
+            rpc.feed(Wire.frame(Wire.number(msg,1).toInt(),6,byteArrayOf()))
+        }
+        assertTrue(rpc.ping(2000))
+        val start=System.nanoTime()
+        assertFalse(RpcPipe{}.ping(60))
+        assertTrue((System.nanoTime()-start)/1_000_000 in 50..1500)
+    }
+
+    @Test fun firmwareByTheNameItGivesItself(){
+        // As the released firmwares answer over RPC (firmware_version, firmware_branch).
+        assertEquals(CompanionFirmware.Doctor006,CompanionFirmware.of("doctor-006","doctor-006"))
+        assertEquals(CompanionFirmware.Unleashed095,CompanionFirmware.of("unlshd-095","release-cfw"))
+        assertEquals(CompanionFirmware.Unleashed095,CompanionFirmware.of("unlshd-095e","release-cfw"))
+        assertEquals(CompanionFirmware.Doctor006,CompanionFirmware.of("local","doctor-006"))
+        for(other in listOf("unlshd-094","unlshd-0951","1.4.3","mntm-012",null))assertNull(other,CompanionFirmware.of(other,"release"))
+    }
+
     private val api=(90 shl 16) or 13
     private val pkg=CompanionManifest(14,api,7)
     private val missing=CompanionStorage.State(CompanionFirmware.Doctor006,null,api)

@@ -15,6 +15,20 @@ internal enum class CompanionFirmware(val directory: String) {
     Unleashed095("unleashed-095");
 
     val assetPath get() = "$directory/kat_pocket_remote.fap"
+
+    companion object {
+        /**
+         * The one a Flipper runs, by the [version] and [branch] it names itself. Unleashed 0.95 says "unlshd-095", and its
+         * builds with more or fewer apps may add a letter; "unleashed-095" is only our folder's name.
+         */
+        fun of(version: String?, branch: String?): CompanionFirmware? = listOfNotNull(version, branch).firstNotNullOfOrNull {
+            when {
+                it == "doctor-006" -> Doctor006
+                Regex("(unlshd|unleashed)-095[a-z]?").matches(it) -> Unleashed095
+                else -> null
+            }
+        }
+    }
 }
 
 internal data class CompanionManifest(val version: Int, val api: Int, val target: Int) {

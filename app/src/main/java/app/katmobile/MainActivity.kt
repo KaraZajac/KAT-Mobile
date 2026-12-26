@@ -409,10 +409,11 @@ class MainActivity:ComponentActivity(){
     if (companionCheck) CompanionCheck(usbFlipper,null,automaticCheck){companionCheck=false}
 
     screenDevice?.let { device ->
-        FlipperScreen(context as ComponentActivity, device, fromRemote, panelNav,
+        FlipperScreen(context as ComponentActivity, device, fromRemote, panelNav, autoFap,
             close={screenDevice=null},
             files={screenDevice=null;files=true},
-            launch={screenDevice=null;PocketBle.connect(context,device,true,afterLaunch=true)})
+            launch={screenDevice=null;PocketBle.connect(context,device,true,afterLaunch=true)},
+            remote={screenDevice=null;PocketBle.connect(context,device,true,afterLaunch=true)})
     }
     var longRxListening by rememberSaveable { mutableStateOf<Boolean?>(null) }
     var longRxSetup by remember { mutableStateOf(false) }
@@ -1028,7 +1029,7 @@ class MainActivity:ComponentActivity(){
                                 }
                             }
                             if(bluetooth && !connected && !pocketActive && !systemConnected){
-                                Text("Connect from Flipper Home to check Pocket Remote or open Screen.",color=Dim,fontSize=13.sp)
+                                Text("Connect with the Flipper on its home screen, or with Pocket Remote open.",color=Dim,fontSize=13.sp)
                             }
                             if(connected && bluetooth){
                                 val signal by PocketBle.linkDbm.collectAsStateWithLifecycle()
@@ -1448,8 +1449,8 @@ internal fun captureChannel(c:Capture):String{
             Text("Direct USB OTG for RTL2832U dongles with R820T / R820T2 / R828D or Elonics E4000 tuners (including RTL-SDR Blog V3/V4). Manual gain steps above match whichever tuner was last opened this session; reconnect the dongle once if they look wrong. Keep Bias-Tee OFF unless powering an active LNA/antenna; DC-shorted antennas may damage the dongle.",color=Dim,fontSize=11.sp)
         }}
         if(matches("FLIPPER ZERO updates auto export file name prefix date time test compare folder receptions external probe unknown protocols USB Bluetooth spectrum display scale peak sensitivity gain pulses RSSI recording background screen locked notify notification vibration modulation preset AM FM FSK F4 Ford Jaguar"))item{Frame("FLIPPER ZERO",Modifier.testTag("flipper-settings")){
-            Toggle("Check for Flipper updates automatically on USB",autoFap,true,setAutoFap)
-            Text("Check KAT Pocket Remote when connecting via Bluetooth or opening Flipper with USB attached.",color=Dim,fontSize=12.sp)
+            Toggle("Check for Flipper updates automatically",autoFap,true,setAutoFap)
+            Text("Ask GitHub for a newer KAT Pocket Remote when connecting via Bluetooth or opening Flipper with USB attached.",color=Dim,fontSize=12.sp)
             Choice("Receive (one radio)",if(edit.flipperFm) "FM" else "AM",listOf("AM","FM"),!running){edit=edit.copy(flipperFm=it=="FM")}
             Choice("AM preset",FlipperPresets.label(edit.flipperAmPreset),FlipperPresets.AM.map(FlipperPresets::label),!running){l->edit=edit.copy(flipperAmPreset=FlipperPresets.AM.first{FlipperPresets.label(it)==l})}
             Choice("FM preset",FlipperPresets.label(edit.flipperFmPreset),FlipperPresets.FM.map(FlipperPresets::label),!running){l->edit=edit.copy(flipperFmPreset=FlipperPresets.FM.first{FlipperPresets.label(it)==l})}
@@ -1945,7 +1946,7 @@ internal fun captureChannel(c:Capture):String{
         title={Text(picked?.name ?: "Flipper devices")},text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(6.dp)){
             val device=picked
             if(device==null){
-                Text(if(devices.isEmpty()) "Pair a Flipper in Android Bluetooth settings." else if(manage)"Manage paired devices" else "Choose a paired Flipper at its home screen",color=Dim)
+                Text(if(devices.isEmpty()) "Pair a Flipper in Android Bluetooth settings." else if(manage)"Manage paired devices" else "Choose a paired Flipper",color=Dim)
                 devices.forEach{d->OutlinedButton(onClick={if(manage)picked=d else onRemote(d)},modifier=Modifier.fillMaxWidth()){
                     Icon(Icons.Outlined.Sensors,null);Text(d.name,Modifier.weight(1f).padding(start=8.dp));Icon(Icons.Outlined.ChevronRight,null)
                 }}

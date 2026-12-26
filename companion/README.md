@@ -11,7 +11,9 @@ Use the companion when connecting KAT Mobile to a Flipper over Bluetooth. USB OT
 | Unleashed 095 | [Download FAP](unleashed-095/kat_pocket_remote.fap) | 88.26 | [Unleashed source](unleashed-095/source/kat_pocket_remote/) |
 | Doctor 006 | [Download FAP](doctor-006/kat_pocket_remote.fap) | 90.13 | [Doctor source](doctor-006/source/kat_pocket_remote/) |
 
-Both files have the same installed name. Pick the row for the firmware already running on your Flipper. Copy that one file to the SD card under **apps/Sub-GHz/**. Open **Apps → Sub-GHz → KAT Pocket Remote**, enable Bluetooth, then open **Flipper → Bluetooth → Find Flipper** in KAT Mobile. For a cable session, exit the companion before starting USB RX.
+**KAT Mobile installs it for you:** with the Flipper on its home screen and paired in Android, **Flipper → Bluetooth → Connect** finds out which firmware it runs, installs or updates the right file and opens it.
+
+By hand: both files have the same installed name. Pick the row for the firmware already running on your Flipper. Copy that one file to the SD card under **apps/Sub-GHz/**. Open **Apps → Sub-GHz → KAT Pocket Remote**, enable Bluetooth, then tap **Flipper → Bluetooth → Connect** in KAT Mobile. For a cable session, exit the companion before starting USB RX.
 
 For simultaneous monitoring, connect an external CC1101 before opening Remote. Connect over Bluetooth, choose which receiver uses AM/OOK or FM/2-FSK and the preset of each, then start RX. Both radios listen on the selected frequency, and KAT's decoders read both: an AM/OOK remote is read from the AM receiver and a 2-FSK remote from the FM receiver. The paired traces and two-row history show peak RSSI for each interval. Swap radios restarts both receivers on the same frequency and begins a fresh trace. Save an event before switching to keep it for comparison.
 

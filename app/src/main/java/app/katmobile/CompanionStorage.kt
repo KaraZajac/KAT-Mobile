@@ -32,13 +32,8 @@ internal object CompanionStorage {
             val fields = Wire.fields(it)
             info[Wire.data(fields, 1).toString(Charsets.UTF_8)] = Wire.data(fields, 2).toString(Charsets.UTF_8)
         }
-        val firmware = when (listOf(info["firmware_version"], info["firmware_branch"]).firstOrNull {
-            it == "doctor-006" || it == "unleashed-095"
-        }) {
-            "doctor-006" -> CompanionFirmware.Doctor006
-            "unleashed-095" -> CompanionFirmware.Unleashed095
-            else -> error("No matching official FAP for this Flipper firmware.")
-        }
+        val firmware = CompanionFirmware.of(info["firmware_version"], info["firmware_branch"])
+            ?: error("No official Pocket Remote for this Flipper firmware. If you have your own build of it, open it on the Flipper, then connect.")
         val entries = entries(rpc)
         val file = when {
             name in entries -> active

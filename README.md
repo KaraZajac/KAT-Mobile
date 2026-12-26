@@ -84,6 +84,16 @@ arising from use of this software.
   and Doctor 006 firmware and the Remote with an emulated CC1101 module (Dual RX either way round,
   transmissions through either radio). Reception has also run on a real Flipper (a Princeton
   remote, on AcidCooKie's Samsung phone, #10); transmission has not yet.
+- **Setting up the companion over Bluetooth** — with the Flipper on its home screen, **Connect** shows
+  which KAT Pocket Remote it has (Unleashed 0.95 and Doctor 006), installs or updates the official one,
+  its SHA-256 checked before and after the way to the SD card, and opens it. GitHub is asked when you
+  tap for it, or at each connection with *Check for Flipper updates automatically* (Settings, FLIPPER
+  ZERO; off by default). With the companion already open on the Flipper, Connect goes straight to it.
+- **Flipper Screen** — the Flipper's display and keys on the phone, over Bluetooth and without an app on
+  the Flipper: swipes or a keypad with long presses and repeat, a full-screen view, screenshots. From
+  receiving, **Screen** waits until you leave the companion with Back on the Flipper. On Doctor 006 the
+  app can install a *local* copy of the companion that leaves by itself
+  ([source](companion/screen-remote/)).
 - **Reception with the phone locked** — a Flipper's reception, over USB or Bluetooth, goes on with
   the screen locked or another app open, and receptions keep arriving in Signals (Settings, FLIPPER
   ZERO, **Keep connected RX running in background**, on by default; by AcidCooKie, #10). Over

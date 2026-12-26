@@ -113,10 +113,16 @@ public final class RpcPipe {
     public int start()throws Exception {
         return rpc(16,Wire.cat(Wire.str(1,"KAT Pocket Remote"),Wire.str(2,"RPC")));
     }
-    public int rpc(int kind,byte[] payload)throws Exception {
+    public int rpc(int kind,byte[] payload)throws Exception {return rpc(kind,payload,8000);}
+    private int rpc(int kind,byte[] payload,long timeoutMs)throws Exception {
         int id=sequence.incrementAndGet();CompletableFuture<Integer> future=new CompletableFuture<>();acks.put(id,future);
-        try{transport.send(Wire.frame(id,kind,payload));return future.get(8,TimeUnit.SECONDS);}
+        try{transport.send(Wire.frame(id,kind,payload));return future.get(timeoutMs,TimeUnit.MILLISECONDS);}
         finally{acks.remove(id);}
+    }
+    /** Whether the Flipper's own service answers within [timeoutMs]. */
+    public boolean ping(long timeoutMs)throws Exception {
+        try{return rpc(5,new byte[0],timeoutMs)==0;}
+        catch(TimeoutException silent){return false;}
     }
     public byte[] call(int op,byte[] payload)throws Exception {
         int id=sequence.incrementAndGet();CompletableFuture<byte[]> result=new CompletableFuture<>();responses.put(id,result);
