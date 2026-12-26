@@ -1598,7 +1598,9 @@ internal fun captureChannel(c:Capture):String{
 
 @Composable private fun WhatsNew(close:()->Unit){
     AlertDialog(onDismissRequest=close,title={Text("What's new · ${BuildConfig.VERSION_NAME}")},text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)){
-        Text("Kia and Hyundai keys are not read as Peugeot ones",color=Green,fontWeight=FontWeight.Bold)
+        Text("Nothing new in the app",color=Green,fontWeight=FontWeight.Bold)
+        Text("KAT, KAT-GUI, KAT Mobile and kat-core keep one version number, and KAT-GUI 2.3.0 is out. This app is as in 2.2.0. Decoders: kat-core 2.3.0.")
+        Text("2.2.0 · Kia and Hyundai keys are not read as Peugeot ones",color=Green,fontWeight=FontWeight.Bold)
         Text("Now and then a Kia or Hyundai key's press was also listed as a Peugeot remote: 6 of 400 made-up Kia V0 presses passed PSA's four-bit checksum. A frame that goes on past its 80th bit is no PSA frame. Decoders: kat-core 2.2.0.")
         Text("2.1.0 · Subaru keys: 2-FSK recordings, and the button",color=Green,fontWeight=FontWeight.Bold)
         Text("A 2016 Subaru BRZ key (314.35 MHz, 2-FSK) is read from a recording made with an FSK preset too, and Subaru V2 shows which button was pressed: Lock, Unlock or Trunk. Decoders: kat-core 2.1.0.")

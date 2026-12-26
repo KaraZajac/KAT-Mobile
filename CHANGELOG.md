@@ -2,6 +2,11 @@
 
 All notable changes to KAT Mobile are documented here.
 
+## [2.3.0] - 2026-12-25
+
+The app is as in 2.2.0, and so are its decoders (kat-core 2.3.0): KAT, KAT-GUI, KAT Mobile and kat-core keep one version
+number, and KAT-GUI 2.3.0 is out.
+
 ## [2.2.0] - 2026-12-24
 
 A Kia V0 press is no longer read as a Peugeot remote's as well. Everything else is as in 2.1.0.
