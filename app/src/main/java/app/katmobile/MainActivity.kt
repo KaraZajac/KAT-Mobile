@@ -384,10 +384,8 @@ class MainActivity:ComponentActivity(){
     var bluetooth by rememberSaveable { mutableStateOf(PocketBle.active.value) }
     val fapPrefs = remember { context.getSharedPreferences("flipper_updates", 0) }
     var autoFap by remember { mutableStateOf(fapPrefs.getBoolean("auto", false)) }
-    var updateDevice by remember { mutableStateOf<android.bluetooth.BluetoothDevice?>(null) }
-    var pickingUpdate by remember { mutableStateOf(false) }
+    var manageDevices by remember { mutableStateOf(false) }
     var automaticCheck by remember { mutableStateOf(false) }
-    var resumeConnection by remember { mutableStateOf(false) }
     val updateIdle = !pocketActive && !status.running && !status.transmitting && !offline && tab != 6
     var checkedUsb by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(autoFap, usbFlipper?.deviceName, bluetooth, updateIdle, tab, companionCheck) {
@@ -395,27 +393,27 @@ class MainActivity:ComponentActivity(){
         else if (!bluetooth && tab == 5 && updateIdle && !companionCheck && checkedUsb != usbFlipper.deviceName) {
             checkedUsb = usbFlipper.deviceName
             automaticCheck = true
-            updateDevice = null
             companionCheck = true
         }
     }
-    if (devicesOpen) RemoteDevices(context as ComponentActivity, pickingUpdate, onRemote = { device ->
-        PocketBle.devicePicker.value = false
-        if (pickingUpdate || autoFap && updateIdle) {
-            resumeConnection = !pickingUpdate
-            automaticCheck = !pickingUpdate
-            updateDevice = device
-            companionCheck = true
-        } else PocketBle.connect(context, device, true)
-        pickingUpdate = false
-    }, onClose = { pickingUpdate = false })
-    if (companionCheck) CompanionCheck(if (updateDevice == null) usbFlipper else null, updateDevice, automaticCheck) {
-        companionCheck = false
-        if (resumeConnection) updateDevice?.let { PocketBle.connect(context as ComponentActivity, it, true) }
-        resumeConnection = false
-        updateDevice = null
-    }
+    var screenDevice by remember { mutableStateOf<android.bluetooth.BluetoothDevice?>(null) }
+    var fromRemote by remember { mutableStateOf(false) }
+    val panelNav=remember(screenDevice){PanelNavigation(fromRemote)}
+    val systemConnected=screenDevice!=null && panelNav.page==PanelPage.FLIPPER
+    if (devicesOpen) RemoteDevices(context as ComponentActivity, manageDevices, onRemote = { device ->
+        PocketBle.devicePicker.value=false
+        manageDevices=false
+        fromRemote=false
+        screenDevice=device
+    }, onClose = { manageDevices=false })
+    if (companionCheck) CompanionCheck(usbFlipper,null,automaticCheck){companionCheck=false}
 
+    screenDevice?.let { device ->
+        FlipperScreen(context as ComponentActivity, device, fromRemote, panelNav,
+            close={screenDevice=null},
+            files={screenDevice=null;files=true},
+            launch={screenDevice=null;PocketBle.connect(context,device,true,afterLaunch=true)})
+    }
     var longRxListening by rememberSaveable { mutableStateOf<Boolean?>(null) }
     var longRxSetup by remember { mutableStateOf(false) }
     var modeNotice by remember { mutableStateOf<String?>(null) }
@@ -653,7 +651,7 @@ class MainActivity:ComponentActivity(){
     val chartStatus=if(liveHop)status.copy(spectrum=if(status.hopReady())status.spectrum else emptyList(),
         spectrumCenter=Wire.liveCenter(status.frequency,status.activeSampleRate)) else status
     val lastKnown by Hub.lastRecognized.collectAsStateWithLifecycle()
-    val pocketTuning=tab==5 && bluetooth && pocketChoice!=null && PocketBle.standalone
+    val pocketTuning=tab==5 && bluetooth && pocketActive && pocketChoice!=null && PocketBle.standalone
     var savedDual by remember { mutableStateOf(false) }
     if(savedDual) SavedDualEvents { savedDual=false }
     var dualModeMenu by remember { mutableStateOf(false) }
@@ -809,13 +807,14 @@ class MainActivity:ComponentActivity(){
             if(AppLock.enabled) IconButton(onClick={AppLock.lock()}){Icon(themedIcon(Icons.Outlined.Lock),"Lock now",tint=Green)}
             if(attached&&tab==0)IconButton(onClick={update(look.copy(muted=!look.muted))}){Icon(if(look.muted)themedIcon(Icons.Outlined.VolumeOff) else themedIcon(Icons.Outlined.VolumeUp),if(look.muted)"Unmute alerts" else "Mute alerts")}
             if (tab != 6) {
-                val badge = book.badge(tab == 5, bluetooth, status.running, offline, status.transmitting)
+                val badge = if(tab==5 && bluetooth && systemConnected) LinkBadge.CONNECTED else book.badge(tab == 5, bluetooth, status.running, offline, status.transmitting)
                 val stalled = session?.last?.condition == RxCondition.STALL
-                LinkStatus(if (badge == LinkBadge.LIVE && stalled) LinkBadge.STALL else badge) { refreshRadios(); showConnection = true }
+                LinkStatus(if (badge == LinkBadge.LIVE && stalled) LinkBadge.STALL else badge) {
+                    if(systemConnected && tab==5) panelNav.showManager()
+                    else { refreshRadios(); showConnection = true }
+                }
             }
             IconButton(onClick={quick=true}){Icon(themedIcon(Icons.Outlined.Tune),"Display and alerts",Modifier.vaultTuneIcon(),tint=if(visualStyle.classic) LocalContentColor.current else Green)}
-            if(tab==5) Image(androidx.compose.ui.res.painterResource(R.drawable.remote_cookie),"KAT Pocket Remote",Modifier.size(24.dp))
-
 
         }
         val wide=screen.screenWidthDp>=700 && !focus && Tile.History in deck.visible
@@ -960,51 +959,92 @@ class MainActivity:ComponentActivity(){
                 for (tile in deck.visible) when (tile) {
                     Tile.Radio -> {
                         workspaceItem(deck, tile) { Frame("FLIPPER ZERO") {
-                            val busy=pocketActive || status.running || status.transmitting || offline
-                            val connected=if(bluetooth) btReady || (pocketActive && flipperLive) else usbReady
-                            Row(horizontalArrangement=Arrangement.spacedBy(4.dp), verticalAlignment=Alignment.CenterVertically) {
-                                FilterChip(selected=!bluetooth,onClick={bluetooth=false},enabled=!busy,label={Text("USB cable")})
-                                FilterChip(selected=bluetooth,onClick={bluetooth=true},enabled=!busy,label={Text("Bluetooth")})
-                                OutlinedButton(enabled=!busy, onClick={
-                                    automaticCheck=false
-                                    updateDevice=null
-                                    if(bluetooth){ pickingUpdate=true; choosePocket() } else companionCheck=true
-                                }, contentPadding=PaddingValues(horizontal=8.dp)) {
-                                    Icon(Icons.Outlined.Refresh,null,Modifier.size(16.dp),tint=Cyan)
-                                    Text("Check Update",Modifier.padding(start=4.dp),fontSize=12.sp)
+                            val flow=FlipperFlow(bluetooth,pocketActive,btReady,flipperLive,usbReady,
+                                status.running && !flipperLive,recording.active,
+                                status.transmitting || offline || companionCheck || screenDevice!=null,
+                                dualMode==0,pocketChoice!=null)
+                            val connected=flow.connected
+                            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                                FlipperTool("USB cable",Icons.Outlined.Usb,flow.canSwitch,Modifier.weight(1f),!bluetooth){bluetooth=false}
+                                FlipperTool("Bluetooth",Icons.Outlined.Bluetooth,flow.canSwitch,Modifier.weight(1f),bluetooth){bluetooth=true}
+                                if(bluetooth) FlipperTool("Devices",Icons.Outlined.Devices,flow.idle,Modifier.weight(1f)){
+                                    manageDevices=true;choosePocket()
+                                }else FlipperTool("Update",Icons.Outlined.SystemUpdate,flow.idle,Modifier.weight(1f)){
+                                    automaticCheck=false;companionCheck=true
                                 }
                             }
                             val radioLabel=status.flipperRxRadio.takeIf{
                                 connected && ((bluetooth && pocketActive) || (!bluetooth && flipperLive && !pocketActive))
                             }.orEmpty()
                             Text(when {
+                                systemConnected -> "Connected · System Bluetooth"
                                 !bluetooth && !flipperLive -> book.summary(flipper = true)
                                 connected -> (if(bluetooth) "Connected · Bluetooth" else "Connected · USB") +
                                     if(radioLabel.isEmpty()) "" else " · "+radioLabel
                                 pocketActive -> "Connecting…"
                                 else -> "Disconnected"
-                            },color=if(connected && (bluetooth || flipperLive || book.usb.any { it.flipper && it.access == Access.GRANTED })) Green else Dim,fontFamily=MeterFont)
+                            },color=if(systemConnected || connected && (bluetooth || flipperLive || book.usb.any { it.flipper && it.access == Access.GRANTED })) Green else Dim,fontFamily=MeterFont)
+                            if(systemConnected){
+                                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                                    FlipperTool("Disconnect",Icons.Outlined.LinkOff,true,Modifier.weight(1f)){screenDevice=null}
+                                    FlipperTool("Remote",Icons.Outlined.SettingsRemote,true,Modifier.weight(1f),true){panelNav.showManager()}
+                                    FlipperTool("Screen",Icons.Outlined.Smartphone,true,Modifier.weight(1f)){panelNav.showScreen()}
+                                }
+                                Text("Open Pocket Remote to start RX.",color=Dim,fontSize=13.sp)
+                            } else Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                                if(bluetooth)FlipperTool(if(pocketActive)if(connected)"Disconnect" else "Cancel" else "Connect",
+                                    if(pocketActive)Icons.Outlined.LinkOff else Icons.Outlined.Link,
+                                    flow.canConnect,Modifier.weight(1f),!pocketActive){
+                                    if(pocketActive)PocketBle.stop() else {
+                                        manageDevices=false
+                                        val device=pocketChoice
+                                        if(device==null || !PocketBle.standalone)choosePocket()
+                                        else {fromRemote=false;screenDevice=device}
+                                    }
+                                }
+                                FlipperTool(if(flipperLive)"Stop RX" else "Start RX",
+                                    if(flipperLive)Icons.Outlined.Stop else Icons.Outlined.PlayArrow,
+                                    flow.canReceive,Modifier.weight(1f),flow.canReceive){
+                                    if(flipperLive){
+                                        if(bluetooth && PocketBle.localExit){
+                                            fromRemote=false
+                                            screenDevice=pocketChoice
+                                        }
+                                        stopReceiver()
+                                    }else if(bluetooth)PocketBle.beginReception(context)
+                                    else usbFlipper?.let(pickDevice)
+                                }
+                                FlipperTool(if(recording.active)"Stop rec" else "Record",
+                                    if(recording.active)Icons.Outlined.Stop else Icons.Outlined.FiberManualRecord,
+                                    flow.canRecord,Modifier.weight(1f),recording.active){
+                                    if(recording.active)LedRecording.stop() else LedRecording.start(context)
+                                }
+                                if(bluetooth)FlipperTool("Screen",Icons.Outlined.Smartphone,flow.canScreen,Modifier.weight(1f)){
+                                    pocketChoice?.takeIf{PocketBle.active.value}?.let{device->
+                                        fromRemote=true
+                                        PocketBle.stop()
+                                        screenDevice=device
+                                    }
+                                }
+                            }
+                            if(bluetooth && !connected && !pocketActive && !systemConnected){
+                                Text("Connect from Flipper Home to check Pocket Remote or open Screen.",color=Dim,fontSize=13.sp)
+                            }
                             if(connected && bluetooth){
                                 val signal by PocketBle.linkDbm.collectAsStateWithLifecycle()
-                                signal?.let { Text("Bluetooth link   $it dBm  ·  "+when{it >= -60 -> "Strong";it >= -78 -> "Moderate";else -> "Weak"},color=Cyan,fontFamily=MeterFont,fontSize=12.sp) }
                                 val streams by PocketBle.streamCapable.collectAsStateWithLifecycle()
-                                val sends by PocketBle.txCapable.collectAsStateWithLifecycle()
                                 val takesPresets by PocketBle.presetCapable.collectAsStateWithLifecycle()
-                                when(streams){
-                                    true -> {
-                                        Text("Every protocol KAT reads, AM and FM"+(if(sends) ", and transmits" else "")+" · squelch ${s.flipperPeakDbm} dBm (Settings)",color=Dim,fontSize=12.sp)
-                                        if(!takesPresets) Text("KAT Pocket Remote 0.13 receives with AM650 on one radio, and AM650 + FM238 in Dual RX. Install Remote 0.14 on the Flipper for F4 (Ford, Jaguar Land Rover) and the other presets.",color=MaterialTheme.colorScheme.error,fontSize=12.sp)
-                                    }
-                                    false -> Text("This KAT Pocket Remote reads only 24-bit LED remotes. Install Remote 0.13 on the Flipper to read car keys and every other remote.",color=MaterialTheme.colorScheme.error,fontSize=12.sp)
-                                    null -> {}
-                                }
+                                Text(listOfNotNull(if(PocketBle.localExit)"Local Remote" else "Pocket Remote",
+                                    signal?.let{"$it dBm"},if(streams==true)"Threshold ${s.flipperPeakDbm} dBm" else null).joinToString("  ·  "),
+                                    color=Cyan,fontSize=12.sp)
+                                if(streams==false || streams==true && !takesPresets)
+                                    Text("Limited receiver support. Check for updates from Flipper Home.",color=MaterialTheme.colorScheme.error,fontSize=12.sp)
                             }
                             val probedDevice by Hub.verifiedFlipperUsb.collectAsStateWithLifecycle()
                             val moduleFound by Hub.usbModuleFound.collectAsStateWithLifecycle()
                             if(!bluetooth && usbFlipper!=null && probedDevice==usbFlipper.deviceName && moduleFound!=null){
                                 Text(if(moduleFound==true) "External CC1101 detected" else "External CC1101 not detected",color=Dim,fontSize=13.sp)
                             }
-                            if (bluetooth || flipperLive) Text(if(connected && bluetooth) status.device.takeUnless { it=="No device" } ?: "Flipper ready" else if(bluetooth) "Open KAT Pocket Remote on your Flipper." else if(usbReady) "Flipper Zero · USB OTG" else "Connect your Flipper using a USB OTG cable.",color=Dim,fontSize=13.sp)
                             if(bluetooth && connected && PocketBle.standalone) {
                                 if(dualAvailable) {
                                     Text("Receiver mode",color=Dim)
@@ -1017,35 +1057,22 @@ class MainActivity:ComponentActivity(){
                                     }
                                 } else Text("Dual RX requires an external CC1101 and a Dual-capable Remote.",color=Dim,fontSize=12.sp)
                             }
-                            Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                                if(bluetooth) OutlinedButton(onClick={if(pocketActive) PocketBle.stop() else if(pocketChoice!=null && PocketBle.standalone) PocketBle.startSelected(context as androidx.activity.ComponentActivity) else choosePocket()},
-                                    enabled=(pocketActive || !status.running) && !recording.active && !status.transmitting && !offline){
-                                    Text(if(pocketActive)"Disconnect" else "Connect")
-                                }
-                                Button(onClick={if(flipperLive) stopReceiver() else if(bluetooth) PocketBle.beginReception(context) else usbFlipper?.let(pickDevice)},
-                                    enabled=flipperLive || (connected && !status.running && !status.transmitting && !offline && !companionCheck)){
-                                    Text(if(flipperLive)"Stop RX" else "Start RX")
-                                }
-                                OutlinedButton(enabled=(flipperLive && dualMode==0) || recording.active,onClick={
-                                    if(recording.active) LedRecording.stop() else LedRecording.start(context)
-                                }){Text(if(recording.active)"Stop recording" else "Record")}
-                            }
-                            if(bluetooth) Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(4.dp)){
-                                FlipperTool("Devices",Icons.Outlined.Bluetooth,!pocketActive,Modifier.weight(1f)){pickingUpdate=false;choosePocket()}
-                                FlipperTool("RAW files",Icons.Outlined.FolderOpen,true,Modifier.weight(1f)){files=true}
+                            if(bluetooth) Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                                FlipperTool("RAW files",Icons.Outlined.FolderOpen,flow.idle,Modifier.weight(1f)){files=true}
                                 FlipperTool("Alerts",Icons.Outlined.VolumeUp,true,Modifier.weight(1f)){showBleAlerts=true}
-                                FlipperTool("Reset",Icons.Outlined.RestartAlt,true,Modifier.weight(1f)){resetFlipper=true}
+                                FlipperTool("Dual log",Icons.Outlined.History,true,Modifier.weight(1f)){savedDual=true}
+                                FlipperTool("Reset",Icons.Outlined.RestartAlt,flow.idle,Modifier.weight(1f)){resetFlipper=true}
                             }
-                            if(bluetooth) TextButton(onClick={savedDual=true}){Text("Saved Dual events")}
                             if(recording.active || recording.file!=null){
                                 var now by remember { mutableLongStateOf(android.os.SystemClock.elapsedRealtime()) }
                                 LaunchedEffect(recording.active){while(recording.active){now=android.os.SystemClock.elapsedRealtime();delay(250)}}
                                 val sec=(if(recording.active) (now-recording.start).coerceAtLeast(0) else recording.elapsed)/1000
-                                Text("Recording  %02d:%02d   ·   %d captures".format(sec/60,sec%60,recording.frames),color=Dim)
+                                val caption=if(recording.active)"Recording" else "Last recording"
+                                Text("%s  %02d:%02d   ·   %d captures".format(caption,sec/60,sec%60,recording.frames),color=if(recording.active)Green else Dim)
                                 if(recording.active) recording.last?.let{PulsePlot(it,Modifier.fillMaxWidth().height(76.dp))}
                                 else TextButton(onClick={showRecordingResult=true}){Text("View recording")}
                             }
-                            val tuneEnabled=canTune && !(bluetooth && pocketChoice!=null && !PocketBle.standalone)
+                            val tuneEnabled=canTune && !(bluetooth && pocketActive && !PocketBle.standalone)
                             OutlinedButton(onClick={pickFrequency=true},enabled=tuneEnabled,modifier=Modifier.fillMaxWidth()){
                                 Column(Modifier.weight(1f)){Text("TUNED FREQUENCY",fontFamily=MeterFont,fontSize=10.sp);Text(frequency(if(flipperLive) status.frequency else s.frequency),fontFamily=MeterFont,fontSize=23.sp,fontWeight=FontWeight.Bold)}
                                 val presets=if(bluetooth && dualMode!=0) "${s.flipperAmPreset} + ${s.flipperFmPreset}" else FlipperPresets.single(s)
@@ -1421,7 +1448,7 @@ internal fun captureChannel(c:Capture):String{
             Text("Direct USB OTG for RTL2832U dongles with R820T / R820T2 / R828D or Elonics E4000 tuners (including RTL-SDR Blog V3/V4). Manual gain steps above match whichever tuner was last opened this session; reconnect the dongle once if they look wrong. Keep Bias-Tee OFF unless powering an active LNA/antenna; DC-shorted antennas may damage the dongle.",color=Dim,fontSize=11.sp)
         }}
         if(matches("FLIPPER ZERO updates auto export file name prefix date time test compare folder receptions external probe unknown protocols USB Bluetooth spectrum display scale peak sensitivity gain pulses RSSI recording background screen locked notify notification vibration modulation preset AM FM FSK F4 Ford Jaguar"))item{Frame("FLIPPER ZERO",Modifier.testTag("flipper-settings")){
-            Toggle("Check for Flipper updates automatically",autoFap,true,setAutoFap)
+            Toggle("Check for Flipper updates automatically on USB",autoFap,true,setAutoFap)
             Text("Check KAT Pocket Remote when connecting via Bluetooth or opening Flipper with USB attached.",color=Dim,fontSize=12.sp)
             Choice("Receive (one radio)",if(edit.flipperFm) "FM" else "AM",listOf("AM","FM"),!running){edit=edit.copy(flipperFm=it=="FM")}
             Choice("AM preset",FlipperPresets.label(edit.flipperAmPreset),FlipperPresets.AM.map(FlipperPresets::label),!running){l->edit=edit.copy(flipperAmPreset=FlipperPresets.AM.first{FlipperPresets.label(it)==l})}
@@ -1890,17 +1917,24 @@ internal fun captureChannel(c:Capture):String{
     }}
 }
 
-@Composable private fun FlipperTool(label:String,icon:androidx.compose.ui.graphics.vector.ImageVector,enabled:Boolean,modifier:Modifier,activate:()->Unit){
-    Surface(onClick=activate,enabled=enabled,modifier=modifier,shape=RoundedCornerShape(9.dp),color=MaterialTheme.colorScheme.surfaceVariant.copy(alpha=.4f)){
-        Column(Modifier.padding(vertical=6.dp),horizontalAlignment=Alignment.CenterHorizontally){
-            Icon(icon,null,Modifier.size(17.dp),tint=if(enabled) Cyan else Dim)
-            Text(label,fontSize=12.sp,maxLines=1)
+@Composable internal fun FlipperTool(label:String,icon:androidx.compose.ui.graphics.vector.ImageVector,
+    enabled:Boolean,modifier:Modifier,highlight:Boolean=false,activate:()->Unit){
+    val ink=when{highlight->Green;enabled->Cyan;else->Dim.copy(alpha=.58f)}
+    Surface(onClick=activate,enabled=enabled,modifier=modifier,shape=RoundedCornerShape(12.dp),
+        border=androidx.compose.foundation.BorderStroke(1.dp,ink.copy(alpha=if(highlight).62f else if(enabled).26f else .12f)),
+        color=if(highlight)Green.copy(alpha=.12f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha=.32f)){
+        Column(Modifier.padding(horizontal=2.dp,vertical=8.dp),horizontalAlignment=Alignment.CenterHorizontally,
+            verticalArrangement=Arrangement.spacedBy(4.dp)){
+            Icon(icon,null,Modifier.size(19.dp),tint=ink)
+            Text(label,color=if(enabled && !highlight)MaterialTheme.colorScheme.onSurface else ink,
+                fontSize=if(label.length>9)11.sp else 12.sp,lineHeight=16.sp,maxLines=1,
+                overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
         }
     }
 }
 
 @android.annotation.SuppressLint("MissingPermission")
-@Composable private fun RemoteDevices(activity:ComponentActivity, forUpdate:Boolean, onRemote:(android.bluetooth.BluetoothDevice)->Unit, onClose:()->Unit){
+@Composable private fun RemoteDevices(activity:ComponentActivity, manage:Boolean, onRemote:(android.bluetooth.BluetoothDevice)->Unit, onClose:()->Unit){
     val adapter=activity.getSystemService(android.bluetooth.BluetoothManager::class.java)?.adapter
     val devices=remember { adapter?.bondedDevices.orEmpty().filter{it.name.orEmpty().contains("Flipper",true)}.sortedBy{it.name} }
     var picked by remember { mutableStateOf<android.bluetooth.BluetoothDevice?>(null) }
@@ -1911,14 +1945,15 @@ internal fun captureChannel(c:Capture):String{
         title={Text(picked?.name ?: "Flipper devices")},text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(6.dp)){
             val device=picked
             if(device==null){
-                Text(if(devices.isEmpty()) "Pair a Flipper in Android Bluetooth settings." else "Paired with this phone",color=Dim)
-                devices.forEach{d->OutlinedButton(onClick={picked=d},modifier=Modifier.fillMaxWidth()){
+                Text(if(devices.isEmpty()) "Pair a Flipper in Android Bluetooth settings." else if(manage)"Manage paired devices" else "Choose a paired Flipper at its home screen",color=Dim)
+                devices.forEach{d->OutlinedButton(onClick={if(manage)picked=d else onRemote(d)},modifier=Modifier.fillMaxWidth()){
                     Icon(Icons.Outlined.Sensors,null);Text(d.name,Modifier.weight(1f).padding(start=8.dp));Icon(Icons.Outlined.ChevronRight,null)
                 }}
             }else{
-                Text(if(forUpdate) "Return the Flipper to its home screen to check KAT Pocket Remote." else "Open KAT Pocket Remote on the Flipper to connect.",color=Dim)
-                Button(onClick={onRemote(device)},modifier=Modifier.fillMaxWidth()){Text(if(forUpdate) "Connect and check" else "Connect Remote")}
-                if(!forUpdate) TextButton(onClick={otherFirmware=!otherFirmware}){Text(if(otherFirmware) "Hide firmware options" else "Other firmware options")}
+                Text("Connect from Flipper Home to check for updates and choose a mode.",color=Dim)
+                Button(onClick={onRemote(device)},modifier=Modifier.fillMaxWidth()){Text("Connect Flipper")}
+                OutlinedButton(onClick={close();PocketBle.connect(activity,device,true)},modifier=Modifier.fillMaxWidth()){Text("Remote already open")}
+                TextButton(onClick={otherFirmware=!otherFirmware}){Text(if(otherFirmware) "Hide firmware options" else "Other firmware options")}
                 if(otherFirmware){
                     Text("For a Flipper running the full KAT Pocket 0.5 firmware. If KAT Pocket Remote is open, use Connect Remote above.",color=Dim)
                     OutlinedButton(onClick={PocketBle.connect(activity,device,false)},modifier=Modifier.fillMaxWidth()){Text("Connect to Pocket firmware")}

@@ -1,0 +1,80 @@
+diff --git a/application.fam b/application.fam
+index 54b144a..9be7f70 100644
+--- a/application.fam
++++ b/application.fam
+@@ -1,6 +1,6 @@
+ App(
+-    appid="kat_pocket_remote",
+-    name="KAT Pocket Remote",
++    appid="kat_screen_remote",
++    name="KAT Screen Remote (Local)",
+     apptype=FlipperAppType.EXTERNAL,
+     entry_point="kat_pocket_remote_app",
+     stack_size=6144,
+@@ -10,5 +10,5 @@ App(
+     fap_icon_assets="images",
+     fap_author="CooKie",
+     fap_version="0.14",
+-    fap_description="KAT Mobile companion: Sub-GHz reception over Bluetooth",
++    fap_description="Local Pocket Remote 0.14 with return to Screen",
+ )
+diff --git a/remote.c b/remote.c
+index cf10f19..6f1dc0c 100644
+--- a/remote.c
++++ b/remote.c
+@@ -16,7 +16,7 @@
+ #include "kat_fast_led.h"
+ #include "kat_stream.h"
+ #include "remote_rx.h"
+-#include "kat_pocket_remote_icons.h"
++#include "kat_screen_remote_icons.h"
+
+ #define HZ 433920000
+ // Measured against the original bench LED transmitter using the same HackRF.
+@@ -627,6 +627,7 @@ static void handle(Remote* r,const Request* request) {
+         memcpy(reply+10,"KATS",4);
+         reply[14]=1;
+         reply[15]=KAT_STREAM_REPLY_WORDS;
++        memcpy(reply+17,"SCR1",4); // Local extension: return to system Bluetooth.
+         reply[16]=1|2; // plays uploaded transmissions ('Y', 'Z'); takes receive presets ('C')
+     }
+     if(atomic_load(&r->dual)) reply[5]|=1;
+@@ -720,7 +721,7 @@ static void draw(Canvas* c,void* ctx) {
+     canvas_clear(c);
+     canvas_draw_icon(c,2,1,&I_kat_10px);
+     canvas_set_font(c,FontPrimary);
+-    canvas_draw_str(c,16,10,"KAT Pocket Remote");
++    canvas_draw_str(c,16,10,"Screen Remote Local");
+     canvas_draw_line(c,1,14,126,14);
+     canvas_set_font(c,FontSecondary);
+     if(atomic_load(&r->about)) {
+@@ -879,7 +880,15 @@ int32_t kat_pocket_remote_app(void* arg) {
+         stream_service(r);
+         Request request;
+         if(furi_message_queue_get(r->requests,&request,0)==FuriStatusOk) {
+-            if(request.cmd=='q' && ((uint8_t*)request.frame)[0]=='O' && !atomic_load(&r->receiving)) {
++            // On the main thread only. The normal exit path releases the radio,
++            // restores the stock BLE profile, and closes the application.
++            if(request.cmd=='Q' && atomic_load(&r->ready) && !atomic_load(&r->transmitting)) {
++                uint8_t ack[110]={'K','P','1','Q',0};
++                ble_svc_serial_update_tx(r->profile->svc,ack,sizeof(ack));
++                furi_delay_ms(180);
++                break;
++            }
++            if(request.cmd=='q'  && ((uint8_t*)request.frame)[0]=='O' && !atomic_load(&r->receiving)) {
+                 InputKey key=InputKeyRight;
+                 atomic_store(&r->about,false);
+                 furi_message_queue_put(r->keys,&key,0);
+diff --git a/remote_rx.c b/remote_rx.c
+index 91d7a16..c1faa9c 100644
+--- a/remote_rx.c
++++ b/remote_rx.c
+@@ -8,7 +8,7 @@
+ #include <string.h>
+ #include <ctype.h>
+
+-#define DIR "/ext/apps_data/kat_pocket_remote"
++#define DIR "/ext/apps_data/kat_screen_remote"
+ #define FEED "kat/home/rx/princeton"
+ #define SYNC "kat/home/rx/sync"
+ #define SAMPLE_COUNT 12
