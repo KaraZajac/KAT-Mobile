@@ -1,6 +1,5 @@
 package app.katmobile
 
-import com.google.gson.JsonParser
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -86,11 +85,9 @@ internal object CompanionPackage {
     suspend fun fetch(release: OfficialRelease, firmware: CompanionFirmware): Pair<ByteArray, CompanionManifest> =
         withContext(Dispatchers.IO) {
             require(Regex("""[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}""").matches(release.version))
-            val commit = JsonParser.parseString(read(URL(
-                "https://api.github.com/repos/KaraZajac/KAT-Mobile/commits/v${release.version}"
-            )).toString(Charsets.UTF_8)).asJsonObject["sha"].asString
-            require(Regex("[0-9a-f]{40}").matches(commit)) { "Invalid GitHub commit ID" }
-            val base = "https://raw.githubusercontent.com/KaraZajac/KAT-Mobile/$commit/companion"
+            // By the release's tag, which is never moved. (Its commit would take a question to GitHub's API, which answers few of
+            // them for one address.)
+            val base = "https://raw.githubusercontent.com/KaraZajac/KAT-Mobile/refs/tags/v${release.version}/companion"
             val expected = expectedDigest(read(URL("$base/SHA256SUMS")).toString(Charsets.UTF_8), firmware)
             val bytes = read(URL("$base/${firmware.assetPath}"))
             bytes to verify(bytes, expected)
@@ -103,7 +100,7 @@ internal object CompanionPackage {
             connection.connectTimeout = 8000
             connection.readTimeout = 10000
             connection.setRequestProperty("User-Agent", "KAT-Mobile Companion Check")
-            check(connection.responseCode == 200) { "GitHub returned HTTP ${connection.responseCode}" }
+            if (connection.responseCode != 200) throw HttpRefusal(connection.responseCode)
             connection.inputStream.use { input ->
                 val output = java.io.ByteArrayOutputStream()
                 val buffer = ByteArray(8192)

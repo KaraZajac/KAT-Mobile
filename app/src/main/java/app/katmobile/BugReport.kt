@@ -31,7 +31,8 @@ import kotlinx.coroutines.withContext
 internal fun reportErrors(lines: List<String>): String {
     val categories = listOf("USB permission was not granted", "Flipper Zero radio check failed",
         "RX stopped:", "TX failed:", "KAT DSP finalization:", "Export failed:", "Import failed:",
-        "Signal not saved to library:", "Bluetooth disconnected", "Flipper reception stopped")
+        "Signal not saved to library:", "Bluetooth disconnected", "Flipper reception stopped") +
+        UpdateTrouble.entries.map { it.event }
     val stamp = Regex("""^\d\d:\d\d:\d\d """)
     return lines.mapNotNull { line ->
         val text = line.replaceFirst(stamp, "")

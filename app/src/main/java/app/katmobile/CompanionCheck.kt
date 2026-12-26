@@ -94,7 +94,7 @@ internal fun CompanionCheck(usbFlipper: UsbDevice?, device: BluetoothDevice?, au
                 }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
-                message = (e.message ?: "Could not check Pocket Remote.") +
+                message = (UpdateTrouble.words(e) ?: e.message ?: "Could not check Pocket Remote.") +
                     if (bluetooth != null) " If Bluetooth storage is unavailable, connect USB OTG and try again." else ""
             }
             finally { busy = false; if (!show) close() }

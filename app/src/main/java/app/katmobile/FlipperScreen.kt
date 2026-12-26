@@ -222,7 +222,7 @@ internal class PanelNavigation(returning:Boolean){
                 }
             }
         }catch(e:CancellationException){throw e}
-        catch(e:Exception){inspecting=false;asked=false;notice="Check unavailable · "+(e.message?:"Try again later")}
+        catch(e:Exception){inspecting=false;asked=false;notice="Check unavailable · "+(UpdateTrouble.words(e)?:e.message?:"Try again later")}
     }
     fun finish(next:()->Unit){
         if(busy)return

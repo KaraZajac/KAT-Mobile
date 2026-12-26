@@ -17,11 +17,38 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.IOException
 import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
 import java.net.URL
+import javax.net.ssl.SSLException
 
 internal data class OfficialRelease(val version:String,val apk:String?, val digest:String?=null, val notes:String="")
+internal class HttpRefusal(val code:Int):Exception("GitHub returned HTTP $code")
+
+/** Why GitHub gave no answer: in words for the window, and as a fixed phrase for a bug report ([reportErrors]). */
+internal enum class UpdateTrouble(val event:String,val message:String) {
+    OFFLINE("Update check: no connection","GitHub could not be reached. Check this phone’s internet connection, and a private DNS, VPN or ad blocker if you use one."),
+    SLOW("Update check: no answer in time","GitHub did not answer in time. Try again in a moment."),
+    INSECURE("Update check: no secure connection","The secure connection to GitHub failed. Check this phone’s date and time."),
+    REFUSED("Update check: refused","GitHub refused to answer: too many questions came from your network. Try again later."),
+    OTHER("Update check: answer not understood","GitHub’s answer could not be read.");
+    companion object {
+        fun of(e:Throwable):UpdateTrouble=when(e){
+            is HttpRefusal -> if(e.code==403 || e.code==429)REFUSED else OTHER
+            is SocketTimeoutException -> SLOW
+            is SSLException -> INSECURE
+            is IOException -> OFFLINE
+            else -> OTHER
+        }
+        /** The words for a failed question to GitHub; null for another kind of failure. */
+        fun words(e:Throwable):String?=if(e is IOException || e is HttpRefusal)of(e).message else null
+    }
+}
+
 internal object UpdateFeed {
+    private const val api="https://api.github.com/repos/KaraZajac/KAT-Mobile/releases/latest"
+    private val hosts=setOf("api.github.com","github.com","release-assets.githubusercontent.com","objects.githubusercontent.com")
     const val repo="https://github.com/KaraZajac/KAT-Mobile"
     private val stable=Regex("""[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}""")
     /** The release notes for the popup: CRLF normalised and KAT's trailing Claude Code attribution dropped. */
@@ -45,17 +72,49 @@ internal object UpdateFeed {
         val notes=data["body"]?.takeIf{it.isJsonPrimitive}?.asString?.let{cleanNotes(it)}.orEmpty()
         return OfficialRelease(version,url.takeIf{found!=null},found?.asJsonObject?.get("digest")?.takeIf{it.isJsonPrimitive}?.asString,notes)
     }
-    suspend fun fetch():OfficialRelease=withContext(Dispatchers.IO){
-        val connection=URL("https://api.github.com/repos/KaraZajac/KAT-Mobile/releases/latest").openConnection() as HttpURLConnection
-        try {
-            connection.connectTimeout=8000
-            connection.readTimeout=8000
-            connection.instanceFollowRedirects=false
-            connection.setRequestProperty("Accept","application/vnd.github+json")
-            connection.setRequestProperty("User-Agent","KAT-Mobile/"+BuildConfig.VERSION_NAME)
-            check(connection.responseCode==200){"GitHub returned HTTP "+connection.responseCode}
-            connection.inputStream.bufferedReader().use{parse(it.readText())}
-        } finally {connection.disconnect()}
+    /** An answer of GitHub: its code, where it sends to, and the text of a 200. */
+    class Answer(val code:Int,val location:String?,val text:String)
+    suspend fun fetch():OfficialRelease=withContext(Dispatchers.IO){newest(::ask)}
+    /**
+     * The newest release: from GitHub's API, and where that gives no answer from its website. The API answers 60 questions an
+     * hour for one address, which a mobile carrier shares among many phones; the website has no such limit.
+     */
+    fun newest(ask:(String)->Answer):OfficialRelease=
+        runCatching{ask(api).let{if(it.code!=200)throw HttpRefusal(it.code);parse(it.text)}}.getOrElse{fromWebsite(ask)}
+    /** The website sends whoever asks for the latest release to its page. The APK's checksum file says whether the APK is there. */
+    fun fromWebsite(ask:(String)->Answer):OfficialRelease {
+        val answer=ask("$repo/releases/latest")
+        val page=answer.location ?: throw HttpRefusal(answer.code)
+        val version=page.removePrefix("$repo/releases/tag/v")
+        check(stable.matches(version)){"GitHub’s website names no release"}
+        val name="KAT-Mobile-$version.apk"
+        val url="$repo/releases/download/v$version/$name"
+        val sums=ask("$url.sha256")
+        if(sums.code==404)return OfficialRelease(version,null,null,"What is new: $page")
+        if(sums.code!=200)throw HttpRefusal(sums.code)
+        val digest=checkNotNull(Regex("([0-9a-f]{64}) [ *]"+Regex.escape(name)).matchEntire(sums.text.trim())){"The release gives no checksum"}
+        return OfficialRelease(version,url,"sha256:"+digest.groupValues[1],"What is new: $page")
+    }
+    private fun ask(address:String):Answer {
+        var url=URL(address)
+        repeat(6){
+            check(url.protocol=="https" && url.host in hosts){"Unexpected host"}
+            val connection=url.openConnection() as HttpURLConnection
+            try {
+                connection.connectTimeout=8000
+                connection.readTimeout=8000
+                connection.instanceFollowRedirects=false
+                if(url.host=="api.github.com")connection.setRequestProperty("Accept","application/vnd.github+json")
+                connection.setRequestProperty("User-Agent","KAT-Mobile/"+BuildConfig.VERSION_NAME)
+                val code=connection.responseCode
+                val to=connection.getHeaderField("Location")
+                // Where the latest release sends to is the answer; a file is wherever GitHub sends a download to.
+                if(code !in 300..399 || to==null || address.endsWith("/releases/latest"))
+                    return Answer(code,to,if(code==200)connection.inputStream.bufferedReader().use{it.readText()} else "")
+                url=URL(url,to)
+            } finally {connection.disconnect()}
+        }
+        error("Too many redirects")
     }
 }
 
@@ -64,12 +123,14 @@ internal object UpdateFeed {
     val prefs=remember{context.getSharedPreferences("official_updates",Context.MODE_PRIVATE)}
     var release by remember {mutableStateOf<OfficialRelease?>(null)}
     var message by remember {mutableStateOf<String?>(null)}
+    var failed by remember {mutableStateOf(false)}
     LaunchedEffect(checkId) {
         val manual=checkId>0
         if(!manual && !prefs.getBoolean("auto",false))return@LaunchedEffect
         val now=System.currentTimeMillis()
         if(!manual && now-prefs.getLong("last_success",0L) in 0 until 6*60*60*1000L)return@LaunchedEffect
         release=null
+        failed=false
         message=if(manual)"Checking GitHub…" else null
         try{
             val latest=UpdateFeed.fetch()
@@ -79,7 +140,12 @@ internal object UpdateFeed {
                 message=null
             } else message=if(manual)"You’re up to date. Latest stable release: "+latest.version else null
         }catch(e:CancellationException){throw e}
-        catch(e:Exception){message=if(manual)"Could not check GitHub. Check your connection and try again." else null}
+        catch(e:Exception){
+            val trouble=UpdateTrouble.of(e)
+            Hub.log(trouble.event)
+            failed=manual
+            message=if(manual)trouble.message else null
+        }
     }
     var confirm by remember { mutableStateOf(false) }
     var downloading by remember { mutableStateOf(false) }
@@ -147,7 +213,12 @@ internal object UpdateFeed {
             val dest=UpdateFeed.repo+"/releases/tag/v"+latest.version
             runCatching{context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(dest)))}.onSuccess{release=null}.onFailure{release=null;message="No browser available to open GitHub."}
         }){Text(if(latest.apk==null || latest.digest==null)"Open release" else "Get update")} else TextButton(onClick={message=null}){Text("Close")}},
-        dismissButton={if(latest!=null)TextButton(onClick={release=null}){Text("Later")}})
+        dismissButton={if(latest!=null)TextButton(onClick={release=null}){Text("Later")}
+            // By hand, where the app cannot do it.
+            else if(failed)TextButton(onClick={
+                runCatching{context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(UpdateFeed.repo+"/releases/latest")))}
+                    .onSuccess{message=null}.onFailure{failed=false;message="No browser available to open GitHub."}
+            }){Text("Open releases")}})
 }
 
 @Composable internal fun UpdateSettings(check:()->Unit) {
