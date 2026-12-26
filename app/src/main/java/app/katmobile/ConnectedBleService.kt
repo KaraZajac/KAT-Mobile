@@ -62,12 +62,15 @@ internal object ConnectedRx {
 class ConnectedBleService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var wake: PowerManager.WakeLock? = null
+    /** The newest start delivered: to stop with its number does nothing while a newer one waits ([RecoveryService]). */
+    private var lastStart = 0
     override fun onBind(intent: Intent?) = null
     override fun onCreate() {
         super.onCreate()
         ConnectedRx.monitor(this, scope, bluetooth = true)
     }
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        lastStart = startId
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel("connected_ble_rx", "Connected Bluetooth reception", NotificationManager.IMPORTANCE_LOW))
         val stop = PendingIntent.getService(this, 2, Intent(this, ConnectedBleService::class.java).setAction("STOP"), PendingIntent.FLAG_IMMUTABLE)
@@ -76,7 +79,7 @@ class ConnectedBleService : Service() {
                 .setOngoing(true).addAction(Notification.Action.Builder(null, "Stop RX", stop).build()).build())
             if (intent?.action == "STOP" || !PocketBle.active.value) {
                 PocketBle.stop()
-                stopSelf()
+                stopSelf(startId)
             } else {
                 // With a timeout, as RadioService's: Android lets go after a day whatever happens here.
                 if (wake == null) wake = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "KAT:ConnectedBleRx").apply { acquire(24 * 60 * 60 * 1000L) }
@@ -86,13 +89,13 @@ class ConnectedBleService : Service() {
         } catch (e: RuntimeException) {
             Hub.notice.value = e.message ?: "Background Bluetooth reception could not start"
             PocketBle.stop()
-            stopSelf()
+            stopSelf(startId)
         }
         return START_NOT_STICKY
     }
     override fun onTaskRemoved(rootIntent: Intent?) {
         PocketBle.stop()
-        stopSelf()
+        stopSelf(lastStart)
     }
     override fun onDestroy() {
         scope.cancel()

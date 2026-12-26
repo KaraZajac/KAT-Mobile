@@ -19,7 +19,13 @@ import kotlinx.coroutines.flow.map
  */
 class RecoveryService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    /** Follows a search to its end; null when none is followed. Set and cleared on the main thread only, where searches are
+     * started and Android delivers the starts: a search started as another ends finds this service following or stopped,
+     * never in between. */
     private var job: Job? = null
+    /** The newest start Android delivered. The service stops with its number, which does nothing while a newer start is
+     * waiting: to stop under one closes the app (ForegroundServiceDidNotStartInTimeException). */
+    private var lastStart = 0
     private var wake: PowerManager.WakeLock? = null
 
     override fun onBind(intent: Intent?) = null
@@ -33,6 +39,7 @@ class RecoveryService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        lastStart = startId
         // Honour the foreground-service contract first, before any other work: a service started
         // with startForegroundService() must call startForeground() within a few seconds or Android
         // kills the process (ForegroundServiceDidNotStartInTimeException). Loading the session, an
@@ -45,18 +52,24 @@ class RecoveryService : Service() {
             }
         } catch (e: Exception) {
             KeyRecovery.abandon(this, "Key recovery stopped: Android did not let it run in the foreground (${e.message ?: e.javaClass.simpleName}).")
-            stopSelf()
+            stopSelf(startId)
             return START_NOT_STICKY
         }
-        if (AppLock.blocked(this)) { stopForeground(STOP_FOREGROUND_REMOVE); stopSelf(); return START_NOT_STICKY }
+        if (AppLock.blocked(this)) { KeyRecovery.abandon(this, null); leave(); return START_NOT_STICKY }
         if (intent?.action == "CANCEL") {
             KeyRecovery.cancel()
             // A Cancel from a notification the app's last process left: nothing here to follow.
-            if (job?.isActive != true) { stopForeground(STOP_FOREGROUND_REMOVE); stopSelf() }
+            if (job == null) leave()
             return START_NOT_STICKY
         }
-        if (job?.isActive == true) return START_STICKY
+        if (job != null) return START_STICKY
         Hub.initialize(this)
+        follow()
+        return START_STICKY
+    }
+
+    /** Follow the running search to its end. */
+    private fun follow() {
         wake = (getSystemService(POWER_SERVICE) as PowerManager)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "kat:recovery")
             .apply { runCatching { acquire(12 * 60 * 60 * 1000L) } }
@@ -75,28 +88,40 @@ class RecoveryService : Service() {
                 KeyRecovery.abandon(this@RecoveryService, "Key recovery stopped on an app error: ${e.message ?: e.javaClass.simpleName}.")
             } finally {
                 notifier.cancel()
-                withContext(NonCancellable) { finish() }
+                withContext(NonCancellable + Dispatchers.Main) { finish() }
             }
         }
-        return START_STICKY
     }
 
+    /** The followed search has ended. */
     private fun finish() {
-        // A search still running here lost its driver (the service is going): stop it rather than
-        // leave it searching where nothing shows it or can cancel it.
-        if (KeyRecovery.running.value != null) KeyRecovery.abandon(this, null)
+        if (job == null) return // the service was destroyed meanwhile, and put away there
+        putAway()
+        // A search was started as this one ended: go on with it, whether its start is here yet or still on its way.
+        if (KeyRecovery.running.value != null) follow() else leave()
+    }
+
+    private fun putAway() {
+        job = null
         KeyRecovery.lastMessage.value?.let(::notifyResult)
         KeyRecovery.lastMessage.value = null
         wake?.let { if (it.isHeld) it.release() }
         wake = null
+    }
+
+    private fun leave() {
         stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        stopSelf(lastStart)
     }
 
     override fun onDestroy() {
-        job?.cancel()
-        if (KeyRecovery.running.value != null) KeyRecovery.abandon(this, null)
-        wake?.let { if (it.isHeld) it.release() }
+        // A search still followed loses its driver: stop it rather than leave it searching where nothing shows it or can
+        // cancel it. With none followed, one that runs belongs to the service that starts after this one.
+        job?.let {
+            it.cancel()
+            KeyRecovery.abandon(this, null)
+            putAway()
+        }
         scope.cancel()
         super.onDestroy()
     }

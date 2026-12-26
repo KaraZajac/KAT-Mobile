@@ -504,6 +504,32 @@ class AppTest {
             compose.waitUntil(30000){KeyRecovery.running.value==null}
         }finally{KeyRecovery.cancel();prefs.edit().clear().commit();compose.runOnIdle{Hub.notice.value=""}}
     }
+    /** The next search may start the moment the last one has ended. The service that followed the last stopped
+     * under it: Android closed the app, or the new search was dropped without a word. */
+    @Test fun aSearchStartedAsAnotherEndsIsFollowed(){
+        val instrumentation=InstrumentationRegistry.getInstrumentation()
+        val ctx=instrumentation.targetContext
+        val frames=listOf("0123456711111111","0123456722222222","0123456733333333").map{NativeRecover.Frame("FAAC SLH",it,null,64)}
+        val candidate=KeyRecovery.Candidate("faac","FAAC SLH seed","0123456",emptySet(),frames)
+        try{
+            repeat(12){round->
+                var error:String?="not started"
+                val until=System.currentTimeMillis()+10000
+                // At once and without a pause; the core may refuse until the cancelled search has stopped.
+                while(error!=null&&System.currentTimeMillis()<until)instrumentation.runOnMainSync{error=KeyRecovery.start(ctx,candidate)}
+                assertNull("search $round",error)
+                val id=KeyRecovery.running.value?.id
+                Thread.sleep(200)
+                assertEquals("search $round goes on",id,KeyRecovery.running.value?.id)
+                KeyRecovery.cancel()
+                val end=System.currentTimeMillis()+30000
+                while(KeyRecovery.running.value!=null&&System.currentTimeMillis()<end)Thread.yield()
+                assertNull("search $round ends",KeyRecovery.running.value)
+                // Followed to its end, not given up on the way.
+                assertTrue("search $round: ${Hub.logs.value.last()}",Hub.logs.value.last().endsWith("Seed recovery cancelled."))
+            }
+        }finally{KeyRecovery.cancel();ctx.getSharedPreferences("key_recovery",android.content.Context.MODE_PRIVATE).edit().clear().commit();compose.runOnIdle{Hub.notice.value=""}}
+    }
     @Test fun transmitControlsFollowTheRemoteAndNeedAHackRf(){
         // Library groups and their individual rows load asynchronously on Dispatchers.IO.
         fun openFirstRecording(protocol: String) {
