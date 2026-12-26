@@ -2,6 +2,17 @@
 
 All notable changes to KAT Mobile are documented here.
 
+## [2.3.1] - 2026-12-26
+
+A key search can be started the moment another ends.
+
+### Fixed
+
+- **Recover key right after a search ended or was cancelled no longer loses the new search or closes the app.** The service
+  that follows a search stopped itself without looking for a new one: the new search was given up without a word, or Android
+  closed the app. The services for USB and Bluetooth reception and for sending look for one now too.
+- Decoders: kat-core 2.3.1.
+
 ## [2.3.0] - 2026-12-25
 
 The app is as in 2.2.0, and so are its decoders (kat-core 2.3.0): KAT, KAT-GUI, KAT Mobile and kat-core keep one version
