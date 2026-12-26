@@ -2,6 +2,25 @@
 
 All notable changes to KAT Mobile are documented here.
 
+## [2.5.0] - 2026-12-26
+
+Check for updates works on mobile networks too, and the key of a 2019 Hyundai Ioniq is read (kat-core 2.5.0).
+
+### Added
+
+- **The key of a 2019 Hyundai Ioniq is read** (Europe, 433.92 MHz, 2-FSK), by Kia Mobis: the counter, the button and whether the
+  check holds; decode only. The presses came from sdebby, through the
+  [FOB Research Library](https://github.com/KaraZajac/FOB_Research_Library).
+
+### Fixed
+
+- **Check for updates works where GitHub's API refuses** (#30), as it does once 60 questions an hour have come from one address,
+  which a mobile network shares among many phones. The app then asks GitHub's website. The same goes for the Flipper's KAT Pocket
+  Remote.
+- When GitHub cannot be asked, the app says why: no connection, no answer in time, a wrong clock, or too many questions from your
+  network. It offers the releases page, and a bug report names the reason.
+- Kia Mobis finds presses it missed: a Kia Niro's and a Kia Sportage's recording give all ten.
+
 ## [2.4.0] - 2026-12-26
 
 The Flipper's screen on the phone, and KAT Pocket Remote installed over Bluetooth.

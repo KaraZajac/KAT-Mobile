@@ -529,8 +529,8 @@ dependencies = [
 
 [[package]]
 name = "kat-core"
-version = "2.4.0"
-source = "git+https://github.com/KaraZajac/kat-core?tag=v2.4.0#7b55ad16c9f0c540bbda4a46f4e31e27abaa4bdc"
+version = "2.5.0"
+source = "git+https://github.com/KaraZajac/kat-core?tag=v2.5.0#01c784bd2821dc04b92c59a5a3d9dd4463642fbf"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -546,7 +546,7 @@ dependencies = [
 
 [[package]]
 name = "kat-mobile-rx-core"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "anyhow",
  "jni",

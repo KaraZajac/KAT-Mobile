@@ -1626,7 +1626,9 @@ internal fun captureChannel(c:Capture):String{
 
 @Composable private fun WhatsNew(close:()->Unit){
     AlertDialog(onDismissRequest=close,title={Text("What's new · ${BuildConfig.VERSION_NAME}")},text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)){
-        Text("The Flipper's screen on your phone",color=Green,fontWeight=FontWeight.Bold)
+        Text("Updates on mobile networks, and the Hyundai Ioniq",color=Green,fontWeight=FontWeight.Bold)
+        Text("Check for updates asks GitHub's website where its API has had enough questions from your network, as happens on mobile networks, and says why when GitHub cannot be asked. The key of a 2019 Hyundai Ioniq (Europe) is read, with its counter and its button. Decoders: kat-core 2.5.0.")
+        Text("2.4.0 · The Flipper's screen on your phone",color=Green,fontWeight=FontWeight.Bold)
         Text("Flipper → Bluetooth → Connect, with the Flipper on its home screen: Screen shows its display and works its keys. The same panel installs, updates and opens KAT Pocket Remote over Bluetooth, on Unleashed 0.95 too. With the Remote already open, Connect goes straight to it. Decoders: kat-core 2.4.0.")
         Text("2.3.1 · Recover key works right after a search ends",color=Green,fontWeight=FontWeight.Bold)
         Text("A key search started in the moment another ended or was cancelled was given up without a word, or closed the app. Decoders: kat-core 2.3.1.")
