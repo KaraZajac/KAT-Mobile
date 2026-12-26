@@ -7,6 +7,11 @@ import java.util.concurrent.atomic.AtomicInteger;
 public final class RpcPipe {
     public interface Transport {void send(byte[] b)throws Exception;}
     public final Transport transport;
+    public volatile java.util.function.BiConsumer<byte[],Integer> screen=(pixels,angle)->{};
+    public void key(int code,int action)throws Exception{
+        if(code<0||code>5||action<0||action>4)throw new IllegalArgumentException();
+        if(rpc(23,Wire.cat(Wire.num(1,code),Wire.num(2,action)))!=0)throw new IllegalStateException("Input unavailable");
+    }
     public Runnable onRemoteExit=()->{};
     private final AtomicInteger sequence=new AtomicInteger(1);
     private final Map<Integer,CompletableFuture<Integer>> acks=new ConcurrentHashMap<>();
@@ -91,6 +96,11 @@ public final class RpcPipe {
             BlockingQueue<byte[]> chunks=storageReads.get(id);
             if(chunks!=null){if(!chunks.offer(body)){chunks.clear();chunks.offer(new byte[0]);}continue;}
             CompletableFuture<Integer> ack=acks.remove(id);if(ack!=null)ack.complete(status);
+            if(m.containsKey(22)){
+                Map<Integer,Object> frame=Wire.fields(Wire.data(m,22));
+                byte[] pixels=Wire.data(frame,1);
+                if(pixels.length==1024)screen.accept(pixels,(int)Wire.number(frame,2));
+            }
             if(m.containsKey(65)) {
                 byte[] packet=Wire.data(Wire.fields(Wire.data(m,65)),1);
                 if(packet.length<7||packet[0]!=1)continue;

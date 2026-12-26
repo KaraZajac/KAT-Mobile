@@ -16,6 +16,24 @@ public final class BleLink implements RpcPipe.Transport {
     private static final UUID RX=UUID.fromString("19ed82ae-ed21-4c9d-4145-228e62fe0000");
     private static final UUID FLOW=UUID.fromString("19ed82ae-ed21-4c9d-4145-228e63fe0000");
     private static final UUID CCC=UUID.fromString("00002902-0000-1000-8000-00805f9b34fb");
+    private volatile boolean draining;
+    private volatile long lastChunk;
+    // Android can keep the BLE link alive across an APK update. A previous
+    // screen subscription may therefore resume in the middle of a frame.
+    public void openSystem(BluetoothDevice device) throws Exception {
+        draining=true;
+        try {
+            open(device);
+            send(Wire.frame(1,21,new byte[0]));
+            long start=SystemClock.elapsedRealtime();
+            do {
+                Thread.sleep(50);
+                long now=SystemClock.elapsedRealtime();
+                if(now-Math.max(start,lastChunk)>=250)return;
+            } while(SystemClock.elapsedRealtime()-start<2500);
+            throw new IllegalStateException("Screen stream still active. Close Screen and reconnect.");
+        } finally {draining=false;}
+    }
     private final Context context;private final BluetoothAdapter adapter;
     private volatile BluetoothGatt gatt;private BluetoothGattCharacteristic rx,tx,flow;
     private enum Step { CONNECT, DISCOVER, MTU, SUBSCRIBE, READ, WRITE }
@@ -67,6 +85,7 @@ public final class BleLink implements RpcPipe.Transport {
         @Override public void onCharacteristicChanged(BluetoothGatt g,BluetoothGattCharacteristic c,byte[] b){changed(c,b);}
         private void changed(BluetoothGattCharacteristic c,byte[] b){
             if(c.getUuid().equals(FLOW))flow(b);
+            else if(draining && c.getUuid().equals(TX))lastChunk=SystemClock.elapsedRealtime();
             else if(c.getUuid().equals(TX) && b!=null && (b.length==110 || (b.length==111 && b[3]=='M') || (b.length==115 && b[3]=='U') || pulseReply(b)) && b[0]==75 && b[1]==80 && b[2]==49)remoteReplies.offer(b);
             else if(c.getUuid().equals(TX))try{rpc.feed(b);}catch(Exception e){rpc.fail(e);onLost.accept("Invalid Bluetooth frame");}
         }
@@ -182,7 +201,9 @@ public final class BleLink implements RpcPipe.Transport {
     private void flow(byte[] b){if(b==null||b.length<4)return;int value=ByteBuffer.wrap(b).getInt();synchronized(creditLock){credit=Math.max(0,Math.min(16384,value));creditLock.notifyAll();}}
     private synchronized void begin(Step step){expected=step;operation=new CompletableFuture<>();}
     private static final class InvalidHandle extends Exception {}
-    private void await(int seconds)throws Exception {int s=operation.get(seconds,TimeUnit.SECONDS);if(s==1 && (expected==Step.SUBSCRIBE || expected==Step.READ)) throw new InvalidHandle();if(s!=0)throw new IllegalStateException(s==147?"Cannot reach Flipper. Enable its Bluetooth and keep it nearby.":"Bluetooth operation failed ("+s+")");operation=null;}
+    private void await(int seconds)throws Exception {int s=operation.get(seconds,TimeUnit.SECONDS);if((s==1||s==3||s==2) && (expected==Step.SUBSCRIBE || expected==Step.READ)) throw new InvalidHandle();
+        if(s==3 && expected==Step.WRITE && draining) refreshProfile();
+        if(s!=0)throw new IllegalStateException(s==147?"Cannot reach Flipper. Enable its Bluetooth and keep it nearby.":"Bluetooth operation failed ("+s+")");operation=null;}
     private void subscribe(BluetoothGattCharacteristic c,boolean indicate)throws Exception {
         if(c==null)throw new IllegalStateException("Flipper service is incomplete");
         gatt.setCharacteristicNotification(c,true);BluetoothGattDescriptor d=c.getDescriptor(CCC);
@@ -193,14 +214,18 @@ public final class BleLink implements RpcPipe.Transport {
     private volatile boolean abandoned;
     /** Give up a link that is still opening: [open] ends at once instead of after its waits (20 s to connect, a minute to pair). */
     public void abandon(){abandoned=true;close();disconnected(133);}
+    private void refreshProfile(){
+        BluetoothGatt previous=gatt;
+        if(previous==null)return;
+        try { previous.getClass().getMethod("refresh").invoke(previous); }
+        catch(ReflectiveOperationException | SecurityException ignored) {}
+    }
     public void open(BluetoothDevice device)throws Exception {
         try { openProfile(device); }
         catch(InvalidHandle stale) {
             // The stock SD service and the Remote service reuse UUIDs with different handles.
             // Some Android stacks keep the previous attribute table after the profile switches.
-            BluetoothGatt previous=gatt;
-            try { previous.getClass().getMethod("refresh").invoke(previous); }
-            catch(ReflectiveOperationException | SecurityException ignored) {}
+            refreshProfile();
             close();
             Thread.sleep(650);
             try { openProfile(device); }

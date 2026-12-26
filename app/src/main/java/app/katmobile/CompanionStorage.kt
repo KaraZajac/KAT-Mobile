@@ -11,7 +11,20 @@ internal object CompanionStorage {
     private const val staged = "$directory/kat_pocket_remote.part"
     private const val backup = "$directory/kat_pocket_remote.previous"
 
-    data class State(val firmware: CompanionFirmware, val current: CompanionManifest?, val sdkApi: Int?)
+    data class State(val firmware: CompanionFirmware, val current: CompanionManifest?, val sdkApi: Int?, val local:Boolean=false)
+    const val screenName="kat_screen_remote.fap"
+    const val screenPath="$directory/$screenName"
+    fun installScreen(rpc:RpcPipe, before:State, bytes:ByteArray) {
+        check(before.firmware==CompanionFirmware.Doctor006 && before.current?.version==14 &&
+            before.current.api==((90 shl 16) or 13) && (before.sdkApi==null || before.sdkApi==before.current.api))
+        val temp="$directory/kat_screen_remote.part"
+        val listing=entries(rpc)
+        check(screenName !in listing && name in listing){"Check installed apps again."}
+        rpc.writeFile(temp,bytes)
+        check(read(rpc,temp).contentEquals(bytes)){"Local copy verification failed."}
+        check(screenName !in entries(rpc)){"Local app already present."}
+        rename(rpc,temp,screenPath)
+    }
 
     fun inspect(rpc: RpcPipe): State {
         val info = mutableMapOf<String, String>()
@@ -29,13 +42,12 @@ internal object CompanionStorage {
         val entries = entries(rpc)
         val file = when {
             name in entries -> active
-            backup.substringAfterLast('/') in entries -> backup
             else -> null
         }
         val major = info["firmware_sdk_major"]?.toIntOrNull()?.takeIf { it in 0..0xffff }
         val minor = info["firmware_sdk_minor"]?.toIntOrNull()?.takeIf { it in 0..0xffff }
         val sdkApi = if (major != null && minor != null) (major shl 16) or minor else null
-        return State(firmware, file?.let { CompanionPackage.manifest(read(rpc, it)) }, sdkApi)
+        return State(firmware, file?.let { CompanionPackage.manifest(read(rpc, it)) }, sdkApi, screenName in entries)
     }
 
     fun install(rpc: RpcPipe, before: State, bytes: ByteArray, manifest: CompanionManifest) {

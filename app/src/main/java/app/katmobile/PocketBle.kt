@@ -124,6 +124,8 @@ internal object PocketBle {
     /** The link being opened (up to 20 s, and 60 more for pairing): Disconnect closes it, which ends the wait. */
     @Volatile private var opening: BleLink? = null
 
+    @Volatile var localExit=false
+        private set
     val selected = MutableStateFlow<BluetoothDevice?>(null)
 
     var standalone = false
@@ -181,7 +183,7 @@ internal object PocketBle {
     val linkDbm=MutableStateFlow<Int?>(null)
 
     @SuppressLint("MissingPermission")
-    fun connect(activity:ComponentActivity,device:BluetoothDevice,remote:Boolean){
+    fun connect(activity:ComponentActivity,device:BluetoothDevice,remote:Boolean,afterLaunch:Boolean=false){
         // A check of the Remote that ends after the app locked connects here: the address would be
         // written beside the sealed copy of these preferences, and a locked app starts no radio.
         if(AppLock.locked)return
@@ -190,7 +192,7 @@ internal object PocketBle {
         standalone=remote
         selected.value=device
         devicePicker.value=false
-        start(activity,device)
+        start(activity,device,afterLaunch)
     }
 
     fun forget(activity:ComponentActivity,device:BluetoothDevice){
@@ -232,16 +234,17 @@ internal object PocketBle {
 
     @SuppressLint("MissingPermission")
 
-    private fun start(activity: ComponentActivity, device: BluetoothDevice) {
+    private fun start(activity: ComponentActivity, device: BluetoothDevice, afterLaunch:Boolean=false) {
 
         if (active.value || Hub.status.value.running || Hub.offlineBusy.value) return
 
+        localExit=false
         active.value = true
 
         startGate = CompletableDeferred()
 
         val app = activity.applicationContext
-        val link = BleLink(app)
+        var link = BleLink(app)
 
         val job = CoroutineScope(Dispatchers.IO).launch(start = CoroutineStart.LAZY) {
 
@@ -257,9 +260,25 @@ internal object PocketBle {
 
                 Hub.status.value = RadioStatus(message = "Connecting to Pocket via Bluetooth…")
 
-                link.onSignalStrength=java.util.function.IntConsumer {linkDbm.value=it.takeIf { v -> v in -126..0 }}
-                opening = link
-                try { link.open(device) } finally { opening = null }
+                // The stock Remote restarts the BLE profile after the launch ACK.
+                // A stale Android GATT may report success before dropping the old link.
+                var attempt=0
+                while(true){
+                    ensureActive()
+                    link.onSignalStrength=java.util.function.IntConsumer {linkDbm.value=it.takeIf { v -> v in -126..0 }}
+                    opening=link
+                    try {
+                        link.open(device)
+                        if(afterLaunch)link.remoteCommand('H')
+                        break
+                    } catch(e:Exception) {
+                        ensureActive()
+                        if(!afterLaunch || ++attempt>=3)throw e
+                        link.close()
+                        delay(1200)
+                        link=BleLink(app)
+                    } finally {opening=null}
+                }
 
                 ensureActive()
 
@@ -267,6 +286,7 @@ internal object PocketBle {
 
                     fun helloFlags():Int{
                         val hello=link.remoteCommand('H')
+                        localExit=ScreenCapability.supportsExit(hello)
                         val flags=hello[5].toInt()
                         streamCapable.value=streamsPulses(hello)
                         txCapable.value=playsTransmissions(hello)
@@ -745,6 +765,11 @@ internal object PocketBle {
 
                 if (remote) runCatching { link.rpc.call(if (sendingLed) 32 else 18,byteArrayOf()) }
 
+                // Stop RX before releasing the local companion. Stock 0.14
+                // never advertises SCR1 and must not receive the extra command.
+                if(standalone && localExit && !sendingLed)runCatching {
+                    if(ScreenCapability.supportsExit(link.remoteCommand('H')))link.remoteCommand('Q')
+                }
                 remoteLink = null
                 txLink = null
                 link.close()
