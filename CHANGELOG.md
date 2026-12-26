@@ -2,6 +2,30 @@
 
 All notable changes to KAT Mobile are documented here.
 
+## [2.4.0] - 2026-12-26
+
+The Flipper's screen on the phone, and KAT Pocket Remote installed over Bluetooth.
+
+### Added
+
+- **Flipper Screen** (#29): see and control the Flipper from the phone over Bluetooth, with swipes or a keypad (long presses
+  and repeat too), a full-screen view and screenshots. It needs no app on the Flipper.
+- **KAT Pocket Remote over Bluetooth** (#29): with the Flipper on its home screen, Connect shows which version it has,
+  installs or updates the official one and opens it, all from the phone. GitHub is asked for it when you tap, or at each
+  connection with *Check for Flipper updates automatically* (Settings, FLIPPER ZERO; off by default).
+- **Local Remote** (#29), for Doctor 006: a copy of Pocket Remote 0.14 that comes with the app and closes by itself on the way
+  from receiving to Screen. The official one stays as it is.
+
+### Changed
+
+- **Connect** works with the Flipper on its home screen or with Pocket Remote open, and finds out which it is.
+
+### Fixed
+
+- **Unleashed 0.95 gets its Pocket Remote.** It calls itself unlshd-095, and the app looked for another name: Check Update
+  always said that there was no official file for this firmware.
+- Decoders: kat-core 2.4.0, as in 2.3.1.
+
 ## [2.3.1] - 2026-12-26
 
 A key search can be started the moment another ends.

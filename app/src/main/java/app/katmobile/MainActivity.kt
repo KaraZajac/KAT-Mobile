@@ -1626,7 +1626,9 @@ internal fun captureChannel(c:Capture):String{
 
 @Composable private fun WhatsNew(close:()->Unit){
     AlertDialog(onDismissRequest=close,title={Text("What's new · ${BuildConfig.VERSION_NAME}")},text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)){
-        Text("Recover key works right after a search ends",color=Green,fontWeight=FontWeight.Bold)
+        Text("The Flipper's screen on your phone",color=Green,fontWeight=FontWeight.Bold)
+        Text("Flipper → Bluetooth → Connect, with the Flipper on its home screen: Screen shows its display and works its keys. The same panel installs, updates and opens KAT Pocket Remote over Bluetooth, on Unleashed 0.95 too. With the Remote already open, Connect goes straight to it. Decoders: kat-core 2.4.0.")
+        Text("2.3.1 · Recover key works right after a search ends",color=Green,fontWeight=FontWeight.Bold)
         Text("A key search started in the moment another ended or was cancelled was given up without a word, or closed the app. Decoders: kat-core 2.3.1.")
         Text("2.2.0 · Kia and Hyundai keys are not read as Peugeot ones",color=Green,fontWeight=FontWeight.Bold)
         Text("Now and then a Kia or Hyundai key's press was also listed as a Peugeot remote: 6 of 400 made-up Kia V0 presses passed PSA's four-bit checksum. A frame that goes on past its 80th bit is no PSA frame. Decoders: kat-core 2.2.0.")
