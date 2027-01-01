@@ -2,6 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+use std::cell::RefCell;
+
 use tracing::{error, info, warn};
 
 use super::device::{
@@ -10,12 +12,10 @@ use super::device::{
 };
 use super::error::{Result, RtlsdrError};
 use super::error::RtlsdrError::RtlsdrErr;
-use super::tuners::e4k::{E4k, E4000_TUNER_INFO};
-use super::tuners::r82xx::{
-    R82xx, R820T_TUNER_ID, R820T_TUNER_INFO, R828D_TUNER_ID, R828D_TUNER_INFO, R828D_XTAL_FREQ,
-    R82XX_IF_FREQ,
-};
-use super::tuners::{i2c_read_reg, NoTuner, Tuner, TunerBus, TunerInfo};
+use super::tuners::e4k::E4k;
+use super::tuners::r82xx::{R82xx, R820T_TUNER_ID, R828D_TUNER_ID, R828D_XTAL_FREQ, R82XX_IF_FREQ};
+use super::tuners::shared::{fc0012::Fc0012, fc0013::Fc0013, fc2580::Fc2580, Shared};
+use super::tuners::{probe_tuner, NoTuner, Tuner, TunerBus, TunerKind};
 use super::{DirectSampleMode, TunerGain};
 
 const DEF_RTL_XTAL_FREQ: u32 = 28_800_000;
@@ -82,15 +82,15 @@ impl RtlSdrCore {
             .unwrap_or(false);
         self.is_blog_v4 = is_blog_v4;
 
-        let kind = match probe_tuner(&self.handle) {
-            Some(kind) => {
+        let kind = match find_tuner(&self.handle) {
+            Ok(kind) => {
                 info!("Got tuner {:?}", kind);
                 kind
             }
-            None => {
-                error!("No supported tuner found");
+            Err(e) => {
+                error!("{}", e);
                 let _ = self.set_i2c_repeater(false);
-                return Err(RtlsdrError::UnknownTuner);
+                return Err(e);
             }
         };
 
@@ -98,6 +98,9 @@ impl RtlSdrCore {
             TunerKind::R820T => Box::new(R82xx::new_r820t()),
             TunerKind::R828D => Box::new(R82xx::new_r828d(is_blog_v4)),
             TunerKind::E4000 => Box::new(E4k::new()),
+            TunerKind::Fc0012 => Box::new(Shared::new(Fc0012::new())),
+            TunerKind::Fc0013 => Box::new(Shared::new(Fc0013::new())),
+            TunerKind::Fc2580 => Box::new(Shared::new(Fc2580::new())),
         };
 
         self.tuner_xtal = match (kind, is_blog_v4) {
@@ -141,8 +144,8 @@ impl RtlSdrCore {
             // enable spectrum inversion
             self.handle.demod_write_reg(1, 0x15, 0x01, 1)?;
         } else {
-            // The E4000 is a zero-IF tuner: no IF, both ADC inputs (I and Q), Zero-IF mode —
-            // librtlsdr's settings for it, set here explicitly as desktop KAT's rtl-sdr-rs does
+            // The others are zero-IF tuners: no IF, both ADC inputs (I and Q), Zero-IF mode —
+            // librtlsdr's settings for them, set here explicitly as desktop KAT's rtl-sdr-rs does
             // (init_baseband turns Zero-IF on but clears only part of the IF registers, and a
             // dongle reopened without a power cycle keeps its demodulator registers).
             self.set_if_freq(0)?;
@@ -482,19 +485,6 @@ impl RtlSdrCore {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TunerKind {
-    R820T,
-    R828D,
-    E4000,
-}
-
-impl TunerKind {
-    fn is_r82xx(self) -> bool {
-        matches!(self, TunerKind::R820T | TunerKind::R828D)
-    }
-}
-
 fn step<T>(what: &str, r: Result<T>) -> Result<T> {
     if let Err(e) = &r {
         error!("{} failed: {}", what, e);
@@ -509,28 +499,38 @@ pub(crate) fn eeprom_flags(eeprom: Option<&[u8; EEPROM_SIZE]>) -> (bool, bool) {
     }
 }
 
-pub(crate) fn probe_tuner(bus: &dyn TunerBus) -> Option<TunerKind> {
-    let found = |tuner: &TunerInfo, mask: u8| {
-        info!(
-            "Probing for the {} at I2C address {:#04x}, register {:#04x}",
-            tuner.name, tuner.i2c_addr, tuner.check_addr
-        );
-        match i2c_read_reg(bus, tuner.i2c_addr, tuner.check_addr) {
-            Some(val) => val & mask == tuner.check_val,
-            None => {
-                info!("No answer at I2C address {:#02x}", tuner.i2c_addr);
-                false
-            }
+/// The dongle's bus during the probe, keeping what was read: what answered is in the error if no driver knows it.
+struct Listening<'a> {
+    bus: &'a Device,
+    heard: RefCell<Vec<(u8, u8)>>,
+}
+
+impl TunerBus for Listening<'_> {
+    fn write(&self, addr: u8, data: &[u8]) -> rtl_sdr_rs::error::Result<usize> {
+        TunerBus::write(self.bus, addr, data)
+    }
+
+    fn read(&self, addr: u8, buf: &mut [u8]) -> rtl_sdr_rs::error::Result<usize> {
+        let n = TunerBus::read(self.bus, addr, buf)?;
+        let answer = (addr, buf.first().copied().unwrap_or(0));
+        let mut heard = self.heard.borrow_mut();
+        if !heard.contains(&answer) {
+            heard.push(answer);
         }
-    };
-    if found(&R820T_TUNER_INFO, 0xff) {
-        return Some(TunerKind::R820T);
+        Ok(n)
     }
-    if found(&R828D_TUNER_INFO, 0xff) {
-        return Some(TunerKind::R828D);
+
+    fn set_gpio_bit(&self, gpio: u8, on: bool) -> rtl_sdr_rs::error::Result<()> {
+        TunerBus::set_gpio_bit(self.bus, gpio, on)
     }
-    if found(&E4000_TUNER_INFO, 0xff) {
-        return Some(TunerKind::E4000);
+
+    fn set_gpio_output(&self, gpio: u8) -> rtl_sdr_rs::error::Result<()> {
+        TunerBus::set_gpio_output(self.bus, gpio)
     }
-    None
+}
+
+/// The dongle's tuner, as desktop KAT finds it; else what answered in its place.
+fn find_tuner(dev: &Device) -> Result<TunerKind> {
+    let bus = Listening { bus: dev, heard: RefCell::new(Vec::new()) };
+    probe_tuner(&bus).ok_or_else(|| RtlsdrError::UnknownTuner(bus.heard.into_inner()))
 }

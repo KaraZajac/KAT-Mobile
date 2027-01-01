@@ -685,6 +685,24 @@ class AppTest {
             NativeRtlSdr.setCenterFreq(h,10_000_000)
         }finally{NativeRtlSdr.close(h)}
     }
+    /** The tuners of early DVB-T sticks, over the same bridge: each opens, lists the gains that Settings offers, and tunes. */
+    @Test fun rtlSdrSticksWithFitipowerAndFciTunersOpenOverJni(){
+        for((name,dongle,gains) in listOf(
+            Triple("Fitipower FC0013",FakeRtlDongle(tuner=0xC6,registers=mapOf(0x00 to 0xA3)),RtlSdrUsb.FC0013_GAINS_TENTHS_DB),
+            Triple("Fitipower FC0012",FakeRtlDongle(tuner=0xC6,registers=mapOf(0x00 to 0xA1)),RtlSdrUsb.FC0012_GAINS_TENTHS_DB),
+            Triple("FCI FC2580",FakeRtlDongle(tuner=0xAC,registers=mapOf(0x01 to 0x56,0x2F to 0xC0)),RtlSdrUsb.FC2580_GAINS_TENTHS_DB))){
+            val h=NativeRtlSdr.open(dongle,"Realtek","RTL2832U","")
+            try{
+                assertEquals(name,NativeRtlSdr.tunerName(h))
+                assertEquals("Settings offer the gains of $name",gains,NativeRtlSdr.tunerGains(h).toList())
+                NativeRtlSdr.configure(h,433_670_000,2_000_000,true,402,0,false)
+                // An FC0012 has no automatic gain: 19.2 dB (register 0x13), as the label says, not the -4 dB it starts with.
+                if(name=="Fitipower FC0012")assertEquals("Auto (19.2 dB) is 0x10",0x10,dongle.register(0x13) and 0x1F)
+                NativeRtlSdr.configure(h,314_750_000,2_000_000,false,402,0,false)
+                NativeRtlSdr.setCenterFreq(h,868_100_000)
+            }finally{NativeRtlSdr.close(h)}
+        }
+    }
     /** A dongle that does not answer, or whose USB callback throws, fails the open with an error; the app goes on. */
     @Test fun rtlSdrOpenFailuresAreErrorsNotCrashes(){
         fun openError(d:FakeRtlDongle)=runCatching{NativeRtlSdr.open(d,"Realtek","RTL2838UHIDIR","")}.exceptionOrNull()
@@ -703,13 +721,16 @@ class AppTest {
  * An RTL2832U as the RTL-SDR driver sees it over JNI (the model native/tests/rtlsdr_driver.rs uses):
  * its registers read 0 and take any write, GPO keeps what was written, the EEPROM forces neither
  * bias-tee nor direct sampling, and the tuner at I2C address [tuner] (0x34 R820T, 0x74 R828D)
- * answers the probe with 0x69 and reports its PLL locked. Nothing else on the I2C bus answers.
+ * answers the probe with 0x69 and reports its PLL locked. One with [registers] is those, and keeps what is
+ * written to it. Nothing else on the I2C bus answers.
  */
-private class FakeRtlDongle(val tuner:Int?,val fail:Boolean=false,val throws:Boolean=false):RtlUsbControl{
+private class FakeRtlDongle(val tuner:Int?,val fail:Boolean=false,val throws:Boolean=false,registers:Map<Int,Int>?=null):RtlUsbControl{
     data class Op(val input:Boolean,val block:Int,val value:Int,val data:List<Byte>)
     val ops:MutableList<Op> = java.util.Collections.synchronizedList(mutableListOf())
     @Volatile var gpo=0
     private var tunerRegister=-1
+    private val registers=registers?.toMutableMap()
+    fun register(r:Int)=registers?.get(r)?:0
     override fun controlTransfer(requestType:Int,request:Int,value:Int,index:Int,data:ByteArray,length:Int,timeoutMs:Int):Int{
         if(throws)throw IllegalStateException("USB device detached")
         if(fail)return -1
@@ -719,6 +740,8 @@ private class FakeRtlDongle(val tuner:Int?,val fail:Boolean=false,val throws:Boo
         val block=index shr 8
         when{
             block==6&&value==0xA0->{assertTrue("EEPROM writes only set the read address",input||length==1);if(input)data.fill(0x16,0,length)}
+            block==6&&value==tuner&&registers!=null->if(input)repeat(length){data[it]=register(tunerRegister+it).toByte()}
+                else if(length>0){tunerRegister=data[0].toInt() and 255;for(i in 1 until length)registers[tunerRegister+i-1]=data[i].toInt() and 255}
             block==6&&value==tuner->if(input)data.fill((if(length==1&&tunerRegister==0)0x69 else 0x02).toByte(),0,length) else if(length>0)tunerRegister=data[0].toInt() and 255
             block==6->return -1
             block==2&&value==0x3001->if(input)data[0]=gpo.toByte() else gpo=data[0].toInt() and 255

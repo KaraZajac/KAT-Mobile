@@ -14,7 +14,10 @@ doctest = false
 
 [dependencies]
 # KAT's signal core, shared with desktop KAT and KAT-GUI.
-kat-core = { git = "https://github.com/KaraZajac/kat-core", tag = "v2.5.1" }
+kat-core = { git = "https://github.com/KaraZajac/kat-core", tag = "v2.5.2" }
+# Which tuner an RTL-SDR dongle has, and the tuner drivers ported from librtlsdr (GPL-2.0-or-later), shared with
+# desktop KAT. Without its default features: they open dongles over libusb, the app over Android's USB host API.
+rtl-sdr-rs = { git = "https://github.com/KaraZajac/kat-core", tag = "v2.5.2", default-features = false, features = ["gpl-tuners"] }
 jni = "0.21.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

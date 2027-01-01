@@ -10,7 +10,7 @@ use jni::objects::{GlobalRef, JClass, JObject, JString, JValue};
 use jni::sys::{jboolean, jint, jintArray, jlong, jstring};
 use jni::{JNIEnv, JavaVM};
 
-use crate::rtlsdr::{Result as RtlResult, RtlSdr, RtlsdrError, TunerGain, UsbTransport};
+use crate::rtlsdr::{nearest_gain, Result as RtlResult, RtlSdr, RtlsdrError, TunerGain, UsbTransport, FC0012_TUNER_ID};
 
 struct JniUsbTransport {
     vm: JavaVM,
@@ -191,12 +191,14 @@ fn read_opt_string(env: &mut JNIEnv, s: JString) -> Option<String> {
         .filter(|v| !v.is_empty())
 }
 
-fn validate_center_freq(sdr: &RtlSdr, center_hz: i64) -> std::result::Result<u32, String> {
+pub fn validate_center_freq(sdr: &RtlSdr, center_hz: i64) -> std::result::Result<u32, String> {
     let min_hz = if sdr.is_blog_v4() { 500_000 } else { 24_000_000 };
-    let max_hz = 1_766_000_000;
+    // The FC0012's PLL ends at 948.6 MHz (a little below with a correction of the clock).
+    let fc0012 = sdr.get_tuner_id().is_ok_and(|id| id == FC0012_TUNER_ID);
+    let max_hz = if fc0012 { 948_500_000 } else { 1_766_000_000 };
     if !(min_hz..=max_hz).contains(&center_hz) {
         return Err(format!(
-            "Frequency {:.3} MHz is outside the RTL-SDR tuner range ({:.1}–{:.0} MHz)",
+            "Frequency {:.3} MHz is outside the RTL-SDR tuner range ({:.1}–{:.1} MHz)",
             center_hz as f64 / 1e6,
             min_hz as f64 / 1e6,
             max_hz as f64 / 1e6,
@@ -321,13 +323,6 @@ pub extern "system" fn Java_app_katmobile_NativeRtlSdr_nativeTunerGains(
     }
 }
 
-
-/// The gain in `gains` (tenths of a dB) nearest to `want`, the lower on a tie; `want` itself when
-/// the tuner lists none.
-pub fn nearest_gain(gains: &[i32], want: i32) -> i32 {
-    gains.iter().copied().min_by_key(|g| ((i64::from(*g) - i64::from(want)).abs(), *g)).unwrap_or(want)
-}
-
 #[no_mangle]
 pub extern "system" fn Java_app_katmobile_NativeRtlSdr_nativeConfigure(
     mut env: JNIEnv,
@@ -362,8 +357,8 @@ pub extern "system" fn Java_app_katmobile_NativeRtlSdr_nativeConfigure(
             TunerGain::Auto
         } else {
             // The nearest gain this tuner has, as librtlsdr's tools pick it (rtl_sdr's
-            // nearest_gain): a gain saved with another dongle (R82xx and E4000 steps differ)
-            // still opens this one, where the E4000's driver takes only its own steps.
+            // nearest_gain): a gain saved with another dongle (every tuner has its own steps)
+            // still opens this one, where the E4000's driver takes only its own.
             TunerGain::Manual(nearest_gain(&sdr.get_tuner_gains().unwrap_or_default(), gain_tenths_db))
         };
         sdr.set_tuner_gain(gain)

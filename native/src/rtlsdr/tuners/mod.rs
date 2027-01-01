@@ -2,21 +2,19 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+//! The tuner chips behind the RTL2832U. Which one a dongle has is found by kat-core's probe
+//! ([probe_tuner]), as in desktop KAT. The R82xx and E4000 drivers are this app's own; the others are
+//! kat-core's ([shared]).
+
 pub mod e4k;
 pub mod r82xx;
+pub mod shared;
+
+pub use rtl_sdr_rs::tuners::{probe_tuner, TunerBus, TunerInfo, TunerKind};
 
 use super::device::{Device, BLOCK_SYS, GPD, GPO, GPOE};
 use super::error::Result;
 use super::TunerGain;
-
-#[derive(Debug, Clone, Copy)]
-pub struct TunerInfo {
-    pub id: &'static str,
-    pub name: &'static str,
-    pub i2c_addr: u8,
-    pub check_addr: u8,
-    pub check_val: u8,
-}
 
 pub trait Tuner: Send + std::fmt::Debug {
     fn init(&mut self, handle: &Device) -> Result<()>;
@@ -32,34 +30,25 @@ pub trait Tuner: Send + std::fmt::Debug {
     fn exit(&mut self, handle: &Device) -> Result<()>;
 }
 
-/// What a tuner driver needs of the RTL2832U: its I2C bus (through the repeater) and GPIO pins.
-pub trait TunerBus {
-    fn write(&self, addr: u8, data: &[u8]) -> Result<usize>;
-    fn read(&self, addr: u8, buf: &mut [u8]) -> Result<usize>;
-    #[allow(dead_code)]
-    fn set_gpio_bit(&self, gpio: u8, on: bool) -> Result<()>;
-    #[allow(dead_code)]
-    fn set_gpio_output(&self, gpio: u8) -> Result<()>;
-}
-
+/// The dongle as kat-core's probe and tuner drivers see it: an I2C bus and GPIO pins.
 impl TunerBus for Device {
-    fn write(&self, addr: u8, data: &[u8]) -> Result<usize> {
-        self.i2c_write(addr.into(), data)
+    fn write(&self, addr: u8, data: &[u8]) -> rtl_sdr_rs::error::Result<usize> {
+        Ok(self.i2c_write(addr.into(), data)?)
     }
 
-    fn read(&self, addr: u8, buf: &mut [u8]) -> Result<usize> {
+    fn read(&self, addr: u8, buf: &mut [u8]) -> rtl_sdr_rs::error::Result<usize> {
         let len = buf.len() as u8;
-        self.i2c_read(addr.into(), buf, len)
+        Ok(self.i2c_read(addr.into(), buf, len)?)
     }
 
-    fn set_gpio_bit(&self, gpio: u8, on: bool) -> Result<()> {
+    fn set_gpio_bit(&self, gpio: u8, on: bool) -> rtl_sdr_rs::error::Result<()> {
         let bit = 1u16 << gpio;
         let r = self.read_reg(BLOCK_SYS, GPO, 1)?;
         self.write_reg(BLOCK_SYS, GPO, if on { r | bit } else { r & !bit }, 1)?;
         Ok(())
     }
 
-    fn set_gpio_output(&self, gpio: u8) -> Result<()> {
+    fn set_gpio_output(&self, gpio: u8) -> rtl_sdr_rs::error::Result<()> {
         let bit = 1u16 << gpio;
         let r = self.read_reg(BLOCK_SYS, GPD, 1)?;
         self.write_reg(BLOCK_SYS, GPD, r & !bit, 1)?;
@@ -67,14 +56,6 @@ impl TunerBus for Device {
         self.write_reg(BLOCK_SYS, GPOE, r | bit, 1)?;
         Ok(())
     }
-}
-
-/// Read one register of the I2C device at `addr`; None when the device does not answer.
-pub(crate) fn i2c_read_reg(bus: &dyn TunerBus, addr: u8, reg: u8) -> Option<u8> {
-    let mut data = [0u8];
-    bus.write(addr, &[reg]).ok()?;
-    bus.read(addr, &mut data).ok()?;
-    Some(data[0])
 }
 
 #[derive(Debug)]

@@ -2,6 +2,28 @@
 
 All notable changes to KAT Mobile are documented here.
 
+## [Unreleased]
+
+### Added
+
+- **RTL-SDR dongles with an FC0012, FC0013 or FC2580 tuner** (#31), as many early and cheap RTL2832U sticks have. KAT Mobile
+  said "No supported tuner found" where desktop KAT worked. It finds the tuner with desktop KAT's own code now (kat-core), and
+  sends these dongles what desktop KAT sends them. Settings offers each tuner's gain steps. An FC0012 does not set its gain
+  itself: on Auto it gets 19.2 dB, where it would be nearly deaf otherwise. An FC2580 has no gain setting, and its range
+  stops short of 315 and 433.92 MHz: it may hear remotes there badly or not at all.
+  These tuners were tested on simulated dongles, not yet on real ones in the app: please report how it goes.
+
+### Changed
+
+- When no tuner is found, the message says whether any chip answered, and which.
+
+### Fixed
+
+- **A key close to the receiver gives one signal in the list, not several.** The app also listed weak echoes of it on other
+  frequencies as unknown signals. They are recognised now and left out.
+- **A weaker key pressed while a strong one is on is received**, also when their frequencies are close: within some 400 kHz
+  it was mostly lost, or came out as a second copy of the strong one.
+
 ## [2.5.1] - 2026-12-26
 
 KAT Mobile runs on 32-bit phones too, such as the Motorola Moto E15. Decoders: kat-core 2.5.1, as in 2.5.0.

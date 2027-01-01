@@ -14,7 +14,15 @@ tuner_e4k.c and E4000 glue -- (C) 2011-2012 Harald Welte, (C) 2012 Sylvain Munau
 (C) 2012 Hoernchen; librtlsdr glue Copyright (C) 2012 Steve Markgraf -- and is licensed
 under the GNU General Public License, version 2 or later (native/src/rtlsdr/COPYING).
 
-Because it contains that driver, this app as built is distributed under the GNU General
+Its Fitipower FC0012 and FC0013 and FCI FC2580 tuner drivers, and the probe that finds which
+tuner a dongle has, are those of desktop KAT, in kat-core:
+https://github.com/KaraZajac/kat-core/tree/main/radio/vendor/rtl-sdr-rs
+The drivers are ports of librtlsdr's tuner_fc0012.c, tuner_fc0013.c and tuner_fc2580.c --
+(C) 2012 Hans-Frieder Vogt, (C) 2010 Fitipower Integrated Technology Inc, (C) 2012 Steve
+Markgraf and the librtlsdr contributors; the FC2580's comes from FCI's driver -- under the
+GNU General Public License, version 2 or later. The probe is under the MPL-2.0.
+
+Because it contains those drivers, this app as built is distributed under the GNU General
 Public License, version 3 or later -- version 3 because libraries its GPU key recovery uses
 are under the Apache License 2.0, which version 2 does not admit. The GPL-3.0 text is in
 this app (assets/COPYING) and at the top of the source: https://github.com/KaraZajac/KAT-Mobile

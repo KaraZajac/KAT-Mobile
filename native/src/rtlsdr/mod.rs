@@ -7,7 +7,9 @@
 //! Micro R820T/R820T2/R828D tuners (incl. RTL-SDR Blog V3/V4) are adapted from desktop KAT's
 //! `rtl-sdr-rs` under MPL-2.0 (this file's licence, LICENSE). The Elonics E4000 tuner
 //! (`tuners/e4k.rs`, for original / V1-style dongles) is a separate port of librtlsdr's driver
-//! under GPL-2.0-or-later (COPYING).
+//! under GPL-2.0-or-later (COPYING). The Fitipower FC0012 and FC0013 and the FCI FC2580 of other
+//! early dongles are driven by kat-core's ports of librtlsdr's drivers, under the same licence, and
+//! its probe finds which tuner a dongle has: a tuner desktop KAT knows cannot be missing here.
 
 pub mod device;
 pub mod error;
@@ -17,12 +19,19 @@ pub mod tuners;
 pub use device::{is_known_device, Device, UsbTransport, KNOWN_DEVICES};
 pub use error::{Result, RtlsdrError};
 use rtlsdr::RtlSdrCore;
+pub use rtl_sdr_rs::tuners::FC0012_TUNER_ID;
 pub use tuners::r82xx::{R820T_TUNER_ID, R828D_TUNER_ID};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TunerGain {
     Auto,
     Manual(i32),
+}
+
+/// The gain in `gains` (tenths of a dB) nearest to `want`, the lower on a tie; `want` itself when
+/// the tuner lists none.
+pub fn nearest_gain(gains: &[i32], want: i32) -> i32 {
+    gains.iter().copied().min_by_key(|g| ((i64::from(*g) - i64::from(want)).abs(), *g)).unwrap_or(want)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

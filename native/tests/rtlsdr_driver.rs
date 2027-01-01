@@ -1,11 +1,12 @@
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use kat_rx::rtlsdr::device::{
-    BLOCK_IIC, BLOCK_SYS, BLOCK_USB, CTRL_IN, CTRL_OUT, DEMOD_CTL, EEPROM_ADDR, GPO, USB_EPA_CTL,
+    BLOCK_IIC, BLOCK_SYS, BLOCK_USB, CTRL_IN, CTRL_OUT, DEMOD_CTL, EEPROM_ADDR, GPO, GPOE, USB_EPA_CTL,
 };
-use kat_rx::mobile_rtlsdr::nearest_gain;
-use kat_rx::rtlsdr::{is_known_device, Result, RtlSdr, RtlsdrError, TunerGain, UsbTransport};
+use kat_rx::mobile_rtlsdr::validate_center_freq;
+use kat_rx::rtlsdr::{is_known_device, nearest_gain, Result, RtlSdr, RtlsdrError, TunerGain, UsbTransport};
 
 #[derive(Debug, Clone)]
 struct ControlOp {
@@ -20,12 +21,15 @@ struct MockRtlDongle {
     tuner_i2c_addr: Option<u16>,
     /// Answer as an Elonics E4000 (at 0xc8) rather than an R82xx.
     e4000: bool,
+    /// Answer with these registers, which keep what is written to them (the Fitipower and FCI tuners).
+    registers: Option<Arc<Mutex<[u8; 256]>>>,
     fail_eeprom: bool,
     eeprom_byte7: u8,
     usb_strings: (Option<String>, Option<String>, Option<String>),
     ops: Arc<Mutex<Vec<ControlOp>>>,
     last_i2c_reg: Mutex<u8>,
-    gpo: Mutex<u8>,
+    /// The RTL2832U's own registers (the GPIO pins among them), which keep what is written to them.
+    sys: Mutex<HashMap<u16, u8>>,
 }
 
 impl MockRtlDongle {
@@ -34,6 +38,7 @@ impl MockRtlDongle {
         let dongle = Self {
             tuner_i2c_addr: Some(0x34),
             e4000: false,
+            registers: None,
             fail_eeprom: false,
             eeprom_byte7: 0x16, // Realtek profile: neither bias-tee nor direct-sampling forced
             usb_strings: (
@@ -43,7 +48,7 @@ impl MockRtlDongle {
             ),
             ops: Arc::clone(&ops),
             last_i2c_reg: Mutex::new(0),
-            gpo: Mutex::new(0),
+            sys: Mutex::new(HashMap::new()),
         };
         (dongle, ops)
     }
@@ -53,6 +58,7 @@ impl MockRtlDongle {
         let dongle = Self {
             tuner_i2c_addr: Some(0x74), // R828D I2C address
             e4000: false,
+            registers: None,
             fail_eeprom: false,
             eeprom_byte7: 0x16,
             usb_strings: (
@@ -62,7 +68,7 @@ impl MockRtlDongle {
             ),
             ops: Arc::clone(&ops),
             last_i2c_reg: Mutex::new(0),
-            gpo: Mutex::new(0),
+            sys: Mutex::new(HashMap::new()),
         };
         (dongle, ops)
     }
@@ -72,6 +78,22 @@ impl MockRtlDongle {
         dongle.tuner_i2c_addr = Some(0xc8);
         dongle.e4000 = true;
         (dongle, ops)
+    }
+
+    /// A dongle whose tuner at `addr` is no more than its registers, with these set.
+    fn with_registers(addr: u16, set: &[(u8, u8)]) -> (Self, Arc<Mutex<Vec<ControlOp>>>, Arc<Mutex<[u8; 256]>>) {
+        let (mut dongle, ops) = Self::r820t();
+        let mut registers = [0u8; 256];
+        for &(reg, val) in set {
+            registers[usize::from(reg)] = val;
+        }
+        let registers = Arc::new(Mutex::new(registers));
+        dongle.tuner_i2c_addr = Some(addr);
+        dongle.registers = Some(Arc::clone(&registers));
+        // Sticks of this kind give their name as "RTL2832U", and some have no EEPROM.
+        dongle.usb_strings.1 = Some("RTL2832U".into());
+        dongle.fail_eeprom = true;
+        (dongle, ops, registers)
     }
 }
 
@@ -99,7 +121,12 @@ impl UsbTransport for MockRtlDongle {
             // R82xx answers with. R82xx::read_reg bit-reverses what it reads and checks the PLL
             // lock as data[2] & 0x40: bit_reverse(0x02) == 0x40, so every other read says locked.
             let reg = *self.last_i2c_reg.lock().unwrap();
-            if self.e4000 {
+            if let Some(registers) = &self.registers {
+                let registers = registers.lock().unwrap();
+                for (i, b) in buf.iter_mut().enumerate() {
+                    *b = registers[usize::from(reg.wrapping_add(i as u8))];
+                }
+            } else if self.e4000 {
                 // The E4000 answers the probe (register 0x02) with 0x40; its PLL is locked
                 // (SYNTH1, register 0x07, bit 0).
                 buf.fill(match reg {
@@ -117,10 +144,8 @@ impl UsbTransport for MockRtlDongle {
             }
         } else if block == BLOCK_IIC {
             return Err(RtlsdrError::Usb(format!("No I2C ACK at 0x{value:02x}")));
-        } else if block == BLOCK_SYS && value == GPO {
-            if !buf.is_empty() {
-                buf[0] = *self.gpo.lock().unwrap();
-            }
+        } else if block == BLOCK_SYS && buf.len() == 1 {
+            buf[0] = self.sys.lock().unwrap().get(&value).copied().unwrap_or(0);
         } else {
             buf.fill(0);
         }
@@ -146,10 +171,15 @@ impl UsbTransport for MockRtlDongle {
         let block = index >> 8;
         if block == BLOCK_IIC && Some(value) == self.tuner_i2c_addr && !buf.is_empty() {
             *self.last_i2c_reg.lock().unwrap() = buf[0];
+            if let Some(registers) = &self.registers {
+                for (i, &val) in buf[1..].iter().enumerate() {
+                    registers.lock().unwrap()[usize::from(buf[0].wrapping_add(i as u8))] = val;
+                }
+            }
         } else if block == BLOCK_IIC && value != EEPROM_ADDR {
             return Err(RtlsdrError::Usb(format!("No I2C ACK at 0x{value:02x}")));
-        } else if block == BLOCK_SYS && value == GPO && !buf.is_empty() {
-            *self.gpo.lock().unwrap() = buf[0];
+        } else if block == BLOCK_SYS && buf.len() == 1 {
+            self.sys.lock().unwrap().insert(value, buf[0]);
         }
         self.ops.lock().unwrap().push(ControlOp {
             input: false,
@@ -237,14 +267,9 @@ fn r828d_blog_v4_detected_from_usb_strings_and_tunes_hf_and_uhf() {
     sdr.close().unwrap();
 }
 
-/// An E4000 is a zero-IF tuner: the demodulator gets no IF, both ADC inputs and Zero-IF mode
-/// (librtlsdr's settings for it), not the R82xx's 3.57 MHz IF on the I input alone. Its gains are
-/// its own steps; a gain saved with an R82xx is snapped to the nearest one.
-#[test]
-fn e4000_opens_zero_if_and_takes_its_own_gain_steps() {
-    let (dongle, ops) = MockRtlDongle::e4000();
-    let mut sdr = RtlSdr::open(Box::new(dongle)).expect("E4000 open should succeed");
-    assert_eq!(sdr.get_tuner_id().unwrap(), "e4000");
+/// The demodulator of a zero-IF tuner gets no IF, both ADC inputs and Zero-IF mode (librtlsdr's settings
+/// for it), not the R82xx's 3.57 MHz IF on the I input alone.
+fn assert_zero_if(ops: &Mutex<Vec<ControlOp>>) {
     let last_demod_write = |page: u16, reg: u16| -> Option<Vec<u8>> {
         ops.lock()
             .unwrap()
@@ -258,6 +283,16 @@ fn e4000_opens_zero_if_and_takes_its_own_gain_steps() {
     for reg in 0x19..=0x1b {
         assert_eq!(last_demod_write(1, reg), Some(vec![0x00]), "no IF (page 1 register {reg:#04x})");
     }
+}
+
+/// An E4000 is a zero-IF tuner. Its gains are its own steps; a gain saved with an R82xx is snapped to
+/// the nearest one.
+#[test]
+fn e4000_opens_zero_if_and_takes_its_own_gain_steps() {
+    let (dongle, ops) = MockRtlDongle::e4000();
+    let mut sdr = RtlSdr::open(Box::new(dongle)).expect("E4000 open should succeed");
+    assert_eq!(sdr.get_tuner_id().unwrap(), "e4000");
+    assert_zero_if(&ops);
 
     let gains = sdr.get_tuner_gains().unwrap();
     assert_eq!(gains, vec![-10, 15, 40, 65, 90, 115, 140, 165, 190, 215, 240, 290, 340, 420]);
@@ -270,6 +305,88 @@ fn e4000_opens_zero_if_and_takes_its_own_gain_steps() {
     assert_eq!(nearest_gain(&gains, 280), 290);
     sdr.set_tuner_gain(TunerGain::Manual(nearest_gain(&gains, 280))).unwrap();
     sdr.set_tuner_gain(TunerGain::Auto).unwrap();
+    sdr.close().unwrap();
+}
+
+/// What the app does to receive at 433.92 MHz (`nativeConfigure`).
+fn receive_433(sdr: &mut RtlSdr, gain: TunerGain) {
+    sdr.reset_buffer().unwrap();
+    sdr.set_center_freq(validate_center_freq(sdr, 433_670_000).unwrap()).unwrap();
+    sdr.set_sample_rate(2_000_000).unwrap();
+    sdr.set_bias_tee(false).unwrap();
+    sdr.set_tuner_gain(gain).unwrap();
+}
+
+/// The Fitipower FC0013 of early dongles ("No supported tuner found" up to 2.5.1, #31).
+#[test]
+fn fc0013_opens_tunes_and_sets_its_gain() {
+    let (dongle, ops, registers) = MockRtlDongle::with_registers(0xc6, &[(0x00, 0xa3), (0x1d, 0xff)]);
+    let reg = |r: u8| registers.lock().unwrap()[usize::from(r)];
+    let mut sdr = RtlSdr::open(Box::new(dongle)).expect("FC0013 open should succeed");
+    assert_eq!(sdr.get_tuner_id().unwrap(), "fc0013");
+    assert_eq!(sdr.get_tuner_name().unwrap(), "Fitipower FC0013");
+    assert_zero_if(&ops);
+    let gains = sdr.get_tuner_gains().unwrap();
+    assert_eq!((gains.len(), gains[0], gains[22]), (23, -99, 197));
+
+    receive_433(&mut sdr, TunerGain::Auto);
+    assert_eq!(reg(0x0d) & 0x08, 0, "it sets its gain itself");
+    assert_eq!(reg(0x14) & 0xe0, 0x40, "the UHF input");
+    // 433.67 MHz * 8 = 240.93 * 14.4 MHz: 241 = 8 * 30 + 1, which its PLL takes as 8 * 29 + 9.
+    assert_eq!((reg(0x01), reg(0x02)), (9, 29), "the PLL's counters");
+    sdr.set_tuner_gain(TunerGain::Manual(197)).unwrap();
+    assert_eq!((reg(0x0d) & 0x08, reg(0x14) & 0x1f), (0x08, 0x10), "19.7 dB, set by hand");
+    sdr.close().unwrap();
+}
+
+/// The FC0012 answers at the same address with another id. It has no automatic gain: on Auto it gets
+/// 19.2 dB, as from desktop KAT, where its first setting is -4 dB.
+#[test]
+fn fc0012_opens_and_auto_is_not_its_lowest_gain() {
+    let (dongle, ops, registers) = MockRtlDongle::with_registers(0xc6, &[(0x00, 0xa1)]);
+    let reg = |r: u8| registers.lock().unwrap()[usize::from(r)];
+    let gpio_6 = || {
+        let ops = ops.lock().unwrap();
+        let last = |addr: u16| ops.iter().rev().find(|op| !op.input && op.value == addr && op.index >> 8 == BLOCK_SYS).unwrap().data[0];
+        (last(GPOE) & 0x40 != 0, last(GPO) & 0x40 != 0)
+    };
+    let mut sdr = RtlSdr::open(Box::new(dongle)).expect("FC0012 open should succeed");
+    assert_eq!(sdr.get_tuner_id().unwrap(), "fc0012");
+    assert_zero_if(&ops);
+    assert_eq!(sdr.get_tuner_gains().unwrap(), vec![-99, -40, 71, 179, 192]);
+    assert_eq!(reg(0x13), 0x00, "-4 dB after its init");
+
+    receive_433(&mut sdr, TunerGain::Auto);
+    assert_eq!(reg(0x13) & 0x1f, 0x10, "19.2 dB");
+    sdr.set_tuner_gain(TunerGain::Manual(71)).unwrap();
+    assert_eq!(reg(0x13) & 0x1f, 0x08, "7.1 dB");
+    // GPIO 6, an output now, switches its filter for the lower and the upper band.
+    assert_eq!(gpio_6(), (true, true));
+    sdr.set_center_freq(200_000_000).unwrap();
+    assert_eq!(gpio_6(), (true, false));
+
+    // It ends at 948.6 MHz, which the app says before it tunes; the others go on to 1766 MHz.
+    assert_eq!(validate_center_freq(&sdr, 948_500_000), Ok(948_500_000));
+    sdr.set_center_freq(948_500_000).unwrap();
+    let refused = validate_center_freq(&sdr, 949_000_000).unwrap_err();
+    assert!(refused.contains("outside the RTL-SDR tuner range (24.0–948.5 MHz)"), "{refused}");
+    assert!(sdr.set_center_freq(949_000_000).is_err());
+    sdr.close().unwrap();
+}
+
+/// The FCI FC2580 has no gain setting at all.
+#[test]
+fn fc2580_opens_and_tunes() {
+    // Its id is compared on 7 bits; register 0x2f says that its filter is calibrated.
+    let (dongle, ops, registers) = MockRtlDongle::with_registers(0xac, &[(0x01, 0xd6), (0x2f, 0xc0)]);
+    let mut sdr = RtlSdr::open(Box::new(dongle)).expect("FC2580 open should succeed");
+    assert_eq!(sdr.get_tuner_id().unwrap(), "fc2580");
+    assert_zero_if(&ops);
+    assert_eq!(sdr.get_tuner_gains().unwrap(), vec![0]);
+    receive_433(&mut sdr, TunerGain::Auto);
+    // 433.67 MHz * 2 = 105.9 * 8.192 MHz, half its clock.
+    assert_eq!(registers.lock().unwrap()[0x1c], 105, "the PLL's whole part");
+    sdr.set_tuner_gain(TunerGain::Manual(0)).unwrap();
     sdr.close().unwrap();
 }
 
@@ -287,8 +404,14 @@ fn unknown_tuner_returns_error_instead_of_panicking() {
     let (mut dongle, _) = MockRtlDongle::r820t();
     dongle.tuner_i2c_addr = None;
     let err = RtlSdr::open(Box::new(dongle)).expect_err("Missing tuner must fail");
-    assert!(matches!(err, RtlsdrError::UnknownTuner));
-    assert!(err.to_string().contains("R820T"));
+    assert!(matches!(&err, RtlsdrError::UnknownTuner(heard) if heard.is_empty()));
+    let text = err.to_string();
+    assert!(text.contains("No supported tuner") && text.contains("No tuner chip answered") && text.contains("FC0013"), "{text}");
+
+    // A chip no driver knows: its address and answer are in the message, once.
+    let (dongle, _, _) = MockRtlDongle::with_registers(0xc6, &[(0x00, 0xa5)]);
+    let text = RtlSdr::open(Box::new(dongle)).expect_err("Unknown tuner must fail").to_string();
+    assert!(text.contains("No supported tuner") && text.contains("(0xc6: 0xa5)"), "{text}");
 }
 
 #[test]

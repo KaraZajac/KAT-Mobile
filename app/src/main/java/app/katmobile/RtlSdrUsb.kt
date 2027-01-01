@@ -17,7 +17,7 @@ internal interface RtlUsbControl {
     fun resetInterface():Boolean
 }
 
-/** Control transfer callback invoked by the embedded RTL-SDR Rust driver over JNI (MPL-2.0; its E4000 tuner GPL-2.0-or-later). */
+/** Control transfer callback invoked by the embedded RTL-SDR Rust driver over JNI (MPL-2.0; its E4000, FC0012, FC0013 and FC2580 tuners GPL-2.0-or-later). */
 internal class RtlControlBridge(
     private val connection:UsbDeviceConnection,
     private val iface:UsbInterface
@@ -46,7 +46,7 @@ internal class RtlControlBridge(
     }
 }
 
-/** JNI bindings to native/src/mobile_rtlsdr.rs (RTL2832U + R820T/R820T2/R828D or Elonics E4000, incl. RTL-SDR Blog V3/V4). */
+/** JNI bindings to native/src/mobile_rtlsdr.rs (RTL2832U + R820T/R820T2/R828D, E4000, FC0012, FC0013 or FC2580, incl. RTL-SDR Blog V3/V4). */
 internal object NativeRtlSdr {
     fun open(bridge:RtlUsbControl,manufacturer:String,product:String,serial:String):Long {
         check(NativeDecoder.available){"The native KAT RTL-SDR driver is unavailable"}
@@ -71,8 +71,9 @@ internal object NativeRtlSdr {
 
 /**
  * Receive-only RTL-SDR driver over Android's USB Host API (no root, no external driver app).
- * Control transfers (RTL2832U demodulator + Rafael Micro R820T/R820T2/R828D or Elonics E4000
- * tuner, auto-probed over I2C) run through KAT's embedded Rust driver (`NativeRtlSdr`; MPL-2.0, E4000 GPL-2.0-or-later);
+ * Control transfers (RTL2832U demodulator and its tuner, found over I2C: Rafael Micro R820T/R820T2/R828D,
+ * Elonics E4000, Fitipower FC0012/FC0013 or FCI FC2580) run through KAT's embedded Rust driver
+ * (`NativeRtlSdr`; MPL-2.0, all tuners but the R82xx GPL-2.0-or-later);
  * high-throughput bulk IN (0x81) CU8 IQ streaming uses Android's asynchronous `UsbRequest` queue.
  */
 class RtlSdrUsb(private val manager:UsbManager,private val device:UsbDevice):SdrUsb {
@@ -237,17 +238,39 @@ class RtlSdrUsb(private val manager:UsbManager,private val device:UsbDevice):Sdr
             -10,15,40,65,90,115,140,165,190,215,240,290,340,420
         )
 
+        /** Discrete Fitipower FC0012 and FC0013 tuner gain steps in tenths of dB (kat-core's drivers list them). */
+        val FC0012_GAINS_TENTHS_DB=listOf(-99,-40,71,179,192)
+        val FC0013_GAINS_TENTHS_DB=listOf(
+            -99,-73,-65,-63,-60,-58,-54,58,61,63,65,67,68,70,71,179,181,182,184,186,188,191,197
+        )
+
+        /** The FCI FC2580 has no gain setting: its driver lists one step, 0. */
+        val FC2580_GAINS_TENTHS_DB=listOf(0)
+
+        /** The gain steps by what the driver's tuner names contain. */
+        private val GAINS_BY_CHIP=mapOf("R82" to R82XX_GAINS_TENTHS_DB,"E4000" to E4K_GAINS_TENTHS_DB,
+            "FC0012" to FC0012_GAINS_TENTHS_DB,"FC0013" to FC0013_GAINS_TENTHS_DB,"FC2580" to FC2580_GAINS_TENTHS_DB)
+        private fun chipOf(tunerDescription:String?)=GAINS_BY_CHIP.keys.firstOrNull{tunerDescription?.contains(it,ignoreCase=true)==true}
+
         /** Gain steps for the currently connected tuner, read from [Hub]'s last-seen tuner name; R82XX when no RTL-SDR has been opened yet this session. */
-        fun gainsFor(tunerDescription:String?):List<Int> =
-            if(tunerDescription?.contains("E4000",ignoreCase=true)==true) E4K_GAINS_TENTHS_DB else R82XX_GAINS_TENTHS_DB
+        fun gainsFor(tunerDescription:String?):List<Int> = GAINS_BY_CHIP[chipOf(tunerDescription)]?:R82XX_GAINS_TENTHS_DB
 
         /** Every gain step valid on any supported RTL-SDR tuner — used to validate persisted settings, which may outlive any particular connected dongle. */
-        val ALL_GAINS_TENTHS_DB=(R82XX_GAINS_TENTHS_DB+E4K_GAINS_TENTHS_DB).distinct().sorted()
+        val ALL_GAINS_TENTHS_DB=GAINS_BY_CHIP.values.flatten().distinct().sorted()
+
+        /** The step a saved gain gives on this tuner: the nearest, the lower of two as near, as the driver picks it (`nearest_gain`). */
+        private fun stepOn(tunerDescription:String?,tenthsDb:Int):Int =
+            GAINS_BY_CHIP[chipOf(tunerDescription)]?.minWith(compareBy({kotlin.math.abs(it-tenthsDb)},{it}))?:tenthsDb
 
         /** ~4 ms of CU8 IQ discarded after a retune (16 KiB at 2 MS/s, matching desktop KAT's RETUNE_FLUSH_LEN). */
         fun retuneFlushBytes(sampleRate:Int):Int=((sampleRate.toLong()*2L*4L)/1000L).toInt().coerceAtLeast(8192) and -2
 
-        fun gainLabel(auto:Boolean,tenthsDb:Int):String=
-            if(auto)"Auto (AGC)" else "%.1f dB".format(java.util.Locale.US,tenthsDb/10.0)
+        /** The gain in words, on the tuner [tunerDescription] when it is known. The FC0012 does not set its gain itself: on Auto the driver gives it 19.2 dB (native/src/rtlsdr/tuners/shared.rs). */
+        fun gainLabel(auto:Boolean,tenthsDb:Int,tunerDescription:String?=null):String=when {
+            chipOf(tunerDescription)=="FC2580" -> "fixed"
+            auto&&chipOf(tunerDescription)=="FC0012" -> "Auto (19.2 dB)"
+            auto -> "Auto (AGC)"
+            else -> "%.1f dB".format(java.util.Locale.US,stepOn(tunerDescription,tenthsDb)/10.0)
+        }
     }
 }
