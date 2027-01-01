@@ -1627,7 +1627,9 @@ internal fun captureChannel(c:Capture):String{
 
 @Composable private fun WhatsNew(close:()->Unit){
     AlertDialog(onDismissRequest=close,title={Text("What's new · ${BuildConfig.VERSION_NAME}")},text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)){
-        Text("KAT Mobile on 32-bit phones",color=Green,fontWeight=FontWeight.Bold)
+        Text("More RTL-SDR dongles, and a weaker key beside a strong one",color=Green,fontWeight=FontWeight.Bold)
+        Text("RTL-SDR dongles with an FC0012, FC0013 or FC2580 tuner work, as many early and cheap RTL2832U sticks have; the app said that no supported tuner was found. A key close to the receiver gives one signal in the list, not several, and a weaker key pressed at the same time is received even if its frequency is close. Decoders: kat-core 2.5.2, as in 2.5.1.")
+        Text("2.5.1 · KAT Mobile on 32-bit phones",color=Green,fontWeight=FontWeight.Bold)
         Text("Small phones with Android Go, such as the Motorola Moto E15, could not install the app: their Android is a 32-bit one, even on a 64-bit processor. The one APK is for both kinds of phone now. Decoders: kat-core 2.5.1, as in 2.5.0.")
         Text("2.5.0 · Updates on mobile networks, and the Hyundai Ioniq",color=Green,fontWeight=FontWeight.Bold)
         Text("Check for updates asks GitHub's website where its API has had enough questions from your network, as happens on mobile networks, and says why when GitHub cannot be asked. The key of a 2019 Hyundai Ioniq (Europe) is read, with its counter and its button. Decoders: kat-core 2.5.0.")

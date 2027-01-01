@@ -2,7 +2,9 @@
 
 All notable changes to KAT Mobile are documented here.
 
-## [Unreleased]
+## [2.5.2] - 2026-12-31
+
+More RTL-SDR dongles work, and the app hears more exactly next to a strong key. The decoders are as in 2.5.1 (kat-core 2.5.2).
 
 ### Added
 
